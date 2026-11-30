@@ -1,0 +1,1095 @@
+================================================================================
+MIGRACION DE PRODUCTOS (BODEGA GENERAL) Y BMANTENIMIENTO AL SISTEMA NUEVO
+Sin codigos duplicados · Fecha: 30/11/2026
+================================================================================
+
+PARTE 0  - Respuestas directas
+PARTE 1  - Como funciona la migracion (5 pasos)
+PARTE 2  - Antes de empezar
+PARTE 3  - SharePoint: lista INV_Migracion y una columna nueva
+PARTE 4  - Pantalla de migracion (solo ADMIN)
+PARTE 5  - Paso 1: Analizar
+PARTE 6  - Paso 2: Revisar y decidir
+PARTE 7  - Paso 3: Crear los codigos que faltan
+PARTE 8  - Paso 4: Cargar existencias
+PARTE 9  - Paso 5: Verificar y limpiar
+PARTE 10 - Codigo anterior visible en la app
+
+
+################################################################################
+PARTE 0 - RESPUESTAS DIRECTAS
+################################################################################
+
+1) ¿Borro los mas de mil registros que creo el boton de prueba (Button2)?
+   NO. La llave de cada fila es CODIGO|BODEGA (COMB01|BG). La migracion
+   ACTUALIZA las filas que ya existen con esa llave y CREA solo las que faltan.
+   Las filas de Bodega General que ya creaste se reutilizan tal cual.
+
+2) ¿El mismo codigo en Bodega General y en Mantenimiento?
+   Es lo correcto en el sistema nuevo: UN codigo en PRODUCTOS (catalogo unico)
+   y UNA fila por cada bodega donde hay existencia en INV_Existencias:
+       CODO03|BG       existencia 10
+       CODO03|MT-FON   existencia 4
+   No se duplica el producto; se duplica solo el saldo por bodega.
+
+3) ¿Como sabe si un articulo de BMANTENIMIENTO ya existe en PRODUCTOS?
+   El analisis compara cada articulo de mantenimiento contra PRODUCTOS de dos
+   formas: por CODIGO y por NOMBRE NORMALIZADO (sin mayusculas, tildes,
+   simbolos ni espacios dobles: "Abrazadera  1/2\"" = "abrazadera 1 2").
+   Cada articulo queda en uno de estos casos:
+
+   CASO                          QUE SIGNIFICA                          QUE HACE
+   ----------------------------  -------------------------------------  ------------------------------
+   MISMO PRODUCTO                mismo codigo y mismo nombre             Automatico: usa ese codigo
+   MISMO CODIGO, NOMBRE PARECIDO mismo codigo, nombre casi igual         Revisar (sugiere ese codigo)
+   CODIGO CHOCA                  mismo codigo pero OTRO producto         Revisar: necesita otro codigo
+   MISMO NOMBRE, OTRO CODIGO     el producto ya existe con otro codigo   Revisar (sugiere el de PRODUCTOS)
+   NOMBRE PARECIDO               las 3 primeras palabras coinciden       Revisar (sugiere el parecido)
+   DUPLICADO EN MANTENIMIENTO    el mismo nombre dos veces en BMANT.     Revisar (sugiere unirlos)
+   CODIGO CHOCA EN MANTENIMIENTO mismo codigo, dos productos en BMANT.   Revisar: uno necesita otro codigo
+   CODIGO REPETIDO EN PRODUCTOS  PRODUCTOS tiene el codigo 2 veces       Revisar
+   NUEVO                         no existe en ningun lado               Automatico: conserva su codigo
+   (bodega no encontrada)        el nombre de bodega no coincide         Revisar: elegir la bodega
+
+   Nada se migra hasta que TODO lo que dice "Revisar" tenga una decision.
+
+4) ¿Se cambia el codigo de mantenimiento?
+   Solo si choca o si usted decide unirlo a uno existente. En ese caso el
+   codigo viejo queda guardado en INV_Existencias.CODIGO_ANT y el buscador lo
+   encuentra (si alguien escribe el codigo viejo, aparece el articulo).
+
+
+################################################################################
+PARTE 1 - COMO FUNCIONA (5 PASOS)
+################################################################################
+
+   PRODUCTOS ─┐
+              ├─► 1. ANALIZAR ─► INV_Migracion (una fila por articulo de origen)
+ BMANTENIM. ──┘                        │
+                                       ▼
+                                2. REVISAR: usted decide los casos dudosos
+                                       │
+                                       ▼
+                                3. CREAR CODIGOS que faltan en PRODUCTOS
+                                       │
+                                       ▼
+                                4. CARGAR EXISTENCIAS en INV_Existencias
+                                   (actualiza las que existen, crea las nuevas,
+                                    por lotes de 150)
+                                       │
+                                       ▼
+                                5. VERIFICAR totales y conteo fisico
+
+  INV_Migracion es la "mesa de trabajo": queda guardada, puede cerrar la app y
+  seguir otro dia, y al final sirve de bitacora (que codigo viejo paso a cual).
+
+
+################################################################################
+PARTE 2 - ANTES DE EMPEZAR
+################################################################################
+
+  [ ] RESPALDO: en SharePoint exporte PRODUCTOS, BMANTENIMIENTO e
+      INV_Existencias a Excel (Exportar > CSV/Excel). Guardelos.
+  [ ] CORTE: avise que desde el dia de la migracion NO se registran salidas ni
+      ingresos en las apps viejas. La existencia que se migra es la que tengan
+      PRODUCTOS y BMANTENIMIENTO ese dia.
+  [ ] Configuracion de la app > Limite de filas de datos = 2000.
+      Si PRODUCTOS o BMANTENIMIENTO tienen MAS de 2000 filas, digamelo antes
+      de empezar (hay que leerlas por partes).
+  [ ] PRUEBAS EN EL SISTEMA NUEVO: si hizo salidas, ingresos o proyectos de
+      prueba, la app ya recalculo PRODUCTOS.EXISTENCIA con esos movimientos.
+      Antes de analizar:
+        - borre en INV_Existencias las filas de proyecto de prueba (las que
+          tienen tres partes en Title, ej. ELEC36|BG|PROYBG-02),
+        - borre en SALIDAS e INGRESOS los registros de prueba,
+        - compare PRODUCTOS.EXISTENCIA contra su respaldo; debe ser la
+          existencia REAL de Bodega General.
+  [ ] Agregar BMANTENIMIENTO como origen de datos en la app (Datos > Agregar
+      datos > SharePoint > la lista).
+  [ ] Cada bodega de mantenimiento debe existir en INV_Bodegas (MT-FON, MT-ELE...).
+      El analisis la reconoce si en BMANTENIMIENTO la bodega esta escrita igual
+      que INV_Bodegas.Title, NOMBRE o CORTO (sin importar mayusculas).
+
+
+################################################################################
+PARTE 3 - SHAREPOINT
+################################################################################
+
+3.1 LISTA NUEVA: INV_Migracion
+------------------------------
+   COLUMNA            TIPO                    PARA QUE
+   Title              (la de siempre)         ORIGEN-ID, ej. BMANTENIMIENTO-125
+   ORIGEN             Texto                   PRODUCTOS o BMANTENIMIENTO
+   ID_ORIGEN          Numero                  ID de la fila en su lista
+   CODIGO_ORIGEN      Texto                   codigo como estaba
+   DESCRIPCION        Texto                   nombre como estaba
+   CATEGORIA          Texto
+   UNIDAD             Texto
+   EXISTENCIA         Numero
+   MINIMO             Numero
+   ESTANTE            Texto
+   COMPRADOR          Texto
+   COSTO              Numero (2 decimales)
+   BODEGA_ORIGEN      Texto                   como venia escrita
+   BODEGA_DESTINO     Texto                   Title de INV_Bodegas (BG, MT-FON...)
+   TIPO               Texto                   el caso de la tabla de la Parte 0
+   CODIGO_SUGERIDO    Texto
+   NOTA               Texto (varias lineas)   por que se marco
+   CODIGO_FINAL       Texto                   el codigo con el que queda
+   ESTADO             Texto                   OK · REVISAR · MIGRADO · DESCARTADO
+   DECISION           Texto                   que decidio el revisor
+   REVISADO_POR       Texto
+
+   Indexe ESTADO (Configuracion de la lista > Columnas indexadas).
+
+3.2 COLUMNA NUEVA EN INV_Existencias
+------------------------------------
+   CODIGO_ANT         Texto                   codigo(s) viejo(s) que se unieron aqui
+
+Despues: Power Apps > Datos > agregar INV_Migracion y actualizar INV_Existencias.
+
+
+################################################################################
+PARTE 4 - PANTALLA DE MIGRACION (solo ADMIN)
+################################################################################
+
+4.1 COMO SE ENTRA
+-----------------
+CONTROL NUEVO : btnIrMigracion
+TIPO          : Classic/Button
+UBICACION     : cntVMenu (donde estaban Button2 y btnRepararBodegas)
+   Text       : ="Migracion de datos"
+   Visible    : =nfEsAdmin
+   OnSelect   : =Set(varPantalla; "MIG");; Select(btnRouter);; Select(btnMigCargar)
+
+4.2 CONTENEDOR
+--------------
+CONTROL NUEVO : cntVMigracion
+TIPO          : GroupContainer vertical (AutoLayout)
+UBICACION     : dentro de cntCuerpo, junto a las demas cntV...
+   Visible          : =varPantalla = "MIG" && nfEsAdmin
+   FillPortions     : =1
+   LayoutGap        : =10
+   LayoutAlignItems : =LayoutAlignItems.Stretch
+   Padding (4)      : =12
+
+Hijos, en este orden:
+
+  lblMigTit (Label)   Height =30   FontWeight =FontWeight.Semibold   Size =14
+     Text : ="Migracion de PRODUCTOS y BMANTENIMIENTO"
+
+  lblMigResumen (Label)   Height =44   Wrap =true   Color =ColorValue(nfCol.Muted)
+     Text :
+=If(
+    IsEmpty(colMigTodo);
+    "Todavia no hay analisis. Presione 1. Analizar.";
+    CountRows(colMigTodo) & " articulos de origen   ·   " &
+    CountRows(Filter(colMigTodo; ESTADO = "OK")) & " listos   ·   " &
+    CountRows(Filter(colMigTodo; ESTADO = "REVISAR")) & " por revisar   ·   " &
+    CountRows(Filter(colMigTodo; ESTADO = "MIGRADO")) & " migrados   ·   " &
+    CountRows(Filter(colMigTodo; ESTADO = "DESCARTADO")) & " descartados   ·   " &
+    CountRows(Filter(colMigTodo; ESTADO = "OK"; CODIGO_FINAL = "NUEVO")) & " codigos nuevos por crear"
+)
+
+  cntMigPasos (GroupContainer horizontal, LayoutWrap =true, Height =If(nfEsMovil; 200; 52), LayoutGap =8)
+     btnMigAnalizar     (Parte 5)
+     btnMigCodigos      (Parte 7)
+     btnMigExistencias  (Parte 8)
+     btnMigCargar       (Parte 4.3)
+     btnMigReiniciar    (Parte 9)
+
+  cntMigFiltros (GroupContainer horizontal, Height =52, LayoutGap =8)
+     txtMigBuscar  (Parte 6)
+     btnMigTipo    (Parte 6)
+
+  galMigRev   (Parte 6)
+
+4.3 RECARGAR LA MESA DE TRABAJO
+-------------------------------
+CONTROL NUEVO : btnMigCargar
+TIPO          : Classic/Button
+UBICACION     : cntMigPasos
+   Text       : ="Actualizar"
+   Width      : =120
+   Height     : =42
+   OnSelect   :
+=Refresh(INV_Migracion);;
+Clear(colMigTodo);;
+Collect(colMigTodo; Filter(INV_Migracion; ESTADO = "REVISAR"));;
+Collect(colMigTodo; Filter(INV_Migracion; ESTADO = "OK"));;
+Collect(colMigTodo; Filter(INV_Migracion; ESTADO = "MIGRADO"));;
+Collect(colMigTodo; Filter(INV_Migracion; ESTADO = "DESCARTADO"));;
+ClearCollect(colMigRev; Filter(colMigTodo; ESTADO = "REVISAR"));;
+Set(varMigTipo; "TODOS");;
+Set(varMigBuscar; "")
+
+
+################################################################################
+PARTE 5 - PASO 1: ANALIZAR
+################################################################################
+
+CONTROL NUEVO : btnMigAnalizar
+TIPO          : Classic/Button
+UBICACION     : cntMigPasos
+   Text        : ="1. Analizar"
+   Width       : =140
+   Height      : =42
+   Fill        : =ColorValue(nfCol.Nav)
+   Color       : =Color.White
+   DisplayMode : =If(Or(varGuardando; !IsEmpty(colMigTodo)); DisplayMode.Disabled; DisplayMode.Edit)
+   (Solo se puede analizar una vez; para repetir use Reiniciar, Parte 9.)
+   OnSelect    :
+--------------------------------------------------------------------------------
+=Set(varGuardando; true);;
+Notify("Leyendo PRODUCTOS y BMANTENIMIENTO..."; NotificationType.Information);;
+
+/* ================= LECTURA DE PRODUCTOS ================= */
+ClearCollect(
+    colMigP;
+    ForAll(
+        PRODUCTOS As p;
+        With(
+            {
+                n: Concat(
+                       MatchAll(
+                           Substitute(Substitute(Substitute(Substitute(Substitute(Substitute(Substitute(
+                               Lower(Coalesce(p.DESCRIPCION; ""));
+                               "á"; "a"); "é"; "e"); "í"; "i"); "ó"; "o"); "ú"; "u"); "ü"; "u"); "ñ"; "n");
+                           "[a-z0-9]+"
+                       );
+                       FullMatch;
+                       " "
+                   )
+            };
+            {
+                Id:   p.ID;
+                Cod:  Upper(Trim(p.CODIGO));
+                Desc: p.DESCRIPCION;
+                Norm: n;
+                Pal3: Concat(FirstN(Split(n; " "); 3); Value; " ");
+                Cat:  Coalesce(p.CATEGORIA; "");
+                Und:  Coalesce(p.'UNIDAD MEDIDA'; "");
+                Exi:  Coalesce(p.EXISTENCIA; 0);
+                Min:  Coalesce(p.CRITERIO; 0);
+                Est:  Coalesce(p.ESTANTE; "");
+                Comp: Coalesce(p.CorreoComprador; "");
+                Cos:  0;
+                Bod:  If(IsBlank(p.BODEGA); "BG"; p.BODEGA)
+            }
+        )
+    )
+);;
+
+/* ================= LECTURA DE BMANTENIMIENTO =================
+   SI UNA COLUMNA SE LLAMA DISTINTO EN SU LISTA, CAMBIELA SOLO AQUI:
+     m.CODIGO           codigo
+     m.DESCRIPCION      nombre del articulo
+     m.CATEGORIA        categoria
+     m.'UNIDAD MEDIDA'  unidad
+     m.EXISTENCIA       existencia
+     m.CRITERIO         minimo
+     m.ESTANTE          estante
+     m.BODEGA           sub-bodega (FONTANERIA, ELECTRICIDAD...)
+   Si alguna no existe en BMANTENIMIENTO, ponga "" o 0 en su lugar.
+   ============================================================ */
+ClearCollect(
+    colMigM;
+    ForAll(
+        BMANTENIMIENTO As m;
+        With(
+            {
+                n: Concat(
+                       MatchAll(
+                           Substitute(Substitute(Substitute(Substitute(Substitute(Substitute(Substitute(
+                               Lower(Coalesce(m.DESCRIPCION; ""));
+                               "á"; "a"); "é"; "e"); "í"; "i"); "ó"; "o"); "ú"; "u"); "ü"; "u"); "ñ"; "n");
+                           "[a-z0-9]+"
+                       );
+                       FullMatch;
+                       " "
+                   );
+                b: Upper(Trim(Coalesce(m.BODEGA; "")))
+            };
+            {
+                Id:   m.ID;
+                Cod:  Upper(Trim(m.CODIGO));
+                Desc: m.DESCRIPCION;
+                Norm: n;
+                Pal3: Concat(FirstN(Split(n; " "); 3); Value; " ");
+                Cat:  Coalesce(m.CATEGORIA; "");
+                Und:  Coalesce(m.'UNIDAD MEDIDA'; "");
+                Exi:  Coalesce(m.EXISTENCIA; 0);
+                Min:  Coalesce(m.CRITERIO; 0);
+                Est:  Coalesce(m.ESTANTE; "");
+                Comp: "";
+                Cos:  0;
+                Bod:  Coalesce(m.BODEGA; "");
+                BodD: Coalesce(
+                          LookUp(
+                              nfBodegasAll;
+                              Upper(Title) = b || Upper(NOMBRE) = b || Upper(CORTO) = b
+                          ).Title;
+                          ""
+                      )
+            }
+        )
+    )
+);;
+
+/* ================= CLASIFICACION ================= */
+ClearCollect(
+    colMig;
+
+    /* filas de PRODUCTOS: son el catalogo base */
+    ForAll(
+        colMigP As p;
+        With(
+            {repetido: CountRows(Filter(colMigP; Cod = p.Cod)) > 1};
+            {
+                Origen:  "PRODUCTOS";
+                IdOrig:  p.Id;
+                CodOrig: p.Cod;
+                Desc:    p.Desc;
+                Cat:     p.Cat;
+                Und:     p.Und;
+                Exi:     p.Exi;
+                Min:     p.Min;
+                Est:     p.Est;
+                Comp:    p.Comp;
+                Cos:     p.Cos;
+                BodOrig: p.Bod;
+                BodDest: Coalesce(LookUp(nfBodegasAll; Title = p.Bod).Title; "BG");
+                Tipo:    If(repetido; "CODIGO REPETIDO EN PRODUCTOS"; "BODEGA GENERAL");
+                CodSug:  If(repetido; "NUEVO"; "");
+                Nota:    If(
+                             repetido;
+                             "PRODUCTOS tiene " & CountRows(Filter(colMigP; Cod = p.Cod)) &
+                             " filas con el codigo " & p.Cod & ": " & Concat(Filter(colMigP; Cod = p.Cod); Desc; " | ");
+                             ""
+                         );
+                CodFin:  If(repetido; ""; p.Cod);
+                Estado:  If(repetido; "REVISAR"; "OK")
+            }
+        )
+    )
+);;
+
+Collect(
+    colMig;
+
+    /* filas de BMANTENIMIENTO: se comparan contra PRODUCTOS y entre si */
+    ForAll(
+        colMigM As m;
+        With(
+            {
+                pCod: LookUp(colMigP; Cod = m.Cod);
+                pNom: If(Len(m.Norm) > 3; LookUp(colMigP; Norm = m.Norm));
+                pPar: If(Len(m.Pal3) > 8; LookUp(colMigP; Pal3 = m.Pal3));
+                mCho: LookUp(colMigM; Cod = m.Cod && Norm <> m.Norm && Id <> m.Id);
+                mDup: If(Len(m.Norm) > 3; LookUp(colMigM; Norm = m.Norm && Cod <> m.Cod && Id < m.Id))
+            };
+            With(
+                {
+                    tipo: If(
+                        !IsBlank(pCod) && pCod.Norm = m.Norm;   "MISMO PRODUCTO";
+                        !IsBlank(pCod) && pCod.Pal3 = m.Pal3;   "MISMO CODIGO, NOMBRE PARECIDO";
+                        !IsBlank(pCod);                         "CODIGO CHOCA";
+                        !IsBlank(pNom);                         "MISMO NOMBRE, OTRO CODIGO";
+                        !IsBlank(pPar);                         "NOMBRE PARECIDO";
+                        !IsBlank(mDup);                         "DUPLICADO EN MANTENIMIENTO";
+                        !IsBlank(mCho);                         "CODIGO CHOCA EN MANTENIMIENTO";
+                        "NUEVO"
+                    )
+                };
+                {
+                    Origen:  "BMANTENIMIENTO";
+                    IdOrig:  m.Id;
+                    CodOrig: m.Cod;
+                    Desc:    m.Desc;
+                    Cat:     m.Cat;
+                    Und:     m.Und;
+                    Exi:     m.Exi;
+                    Min:     m.Min;
+                    Est:     m.Est;
+                    Comp:    m.Comp;
+                    Cos:     m.Cos;
+                    BodOrig: m.Bod;
+                    BodDest: m.BodD;
+                    Tipo:    tipo;
+                    CodSug:  Switch(
+                                 tipo;
+                                 "MISMO CODIGO, NOMBRE PARECIDO"; pCod.Cod;
+                                 "CODIGO CHOCA";                  Coalesce(pNom.Cod; "NUEVO");
+                                 "MISMO NOMBRE, OTRO CODIGO";     pNom.Cod;
+                                 "NOMBRE PARECIDO";               pPar.Cod;
+                                 "DUPLICADO EN MANTENIMIENTO";    mDup.Cod;
+                                 "CODIGO CHOCA EN MANTENIMIENTO"; "NUEVO";
+                                 ""
+                             );
+                    Nota:    Switch(
+                                 tipo;
+                                 "MISMO CODIGO, NOMBRE PARECIDO"; "En PRODUCTOS " & pCod.Cod & " es: " & pCod.Desc;
+                                 "CODIGO CHOCA";                  "En PRODUCTOS el codigo " & m.Cod & " es OTRO producto: " & pCod.Desc &
+                                                                  If(IsBlank(pNom); ""; ". Este producto ya existe como " & pNom.Cod);
+                                 "MISMO NOMBRE, OTRO CODIGO";     "En PRODUCTOS ya existe como " & pNom.Cod & " - " & pNom.Desc;
+                                 "NOMBRE PARECIDO";               "Parecido a " & pPar.Cod & " - " & pPar.Desc;
+                                 "DUPLICADO EN MANTENIMIENTO";    "En BMANTENIMIENTO tambien esta como " & mDup.Cod & " - " & mDup.Desc;
+                                 "CODIGO CHOCA EN MANTENIMIENTO"; "En BMANTENIMIENTO el codigo " & m.Cod & " tambien es: " & mCho.Desc;
+                                 ""
+                             ) &
+                             If(IsBlank(m.BodD); "   [Bodega '" & m.Bod & "' no existe en INV_Bodegas: elijala]"; "");
+                    CodFin:  Switch(tipo; "MISMO PRODUCTO"; pCod.Cod; "NUEVO"; m.Cod; "");
+                    Estado:  If(tipo in ["MISMO PRODUCTO"; "NUEVO"] && !IsBlank(m.BodD); "OK"; "REVISAR")
+                }
+            )
+        )
+    )
+);;
+
+/* ================= GUARDAR EN LA MESA DE TRABAJO ================= */
+Notify("Guardando " & CountRows(colMig) & " filas en INV_Migracion. No cierre la app..."; NotificationType.Information);;
+Collect(
+    INV_Migracion;
+    ForAll(
+        colMig As r;
+        {
+            Title:           r.Origen & "-" & r.IdOrig;
+            ORIGEN:          r.Origen;
+            ID_ORIGEN:       r.IdOrig;
+            CODIGO_ORIGEN:   r.CodOrig;
+            DESCRIPCION:     r.Desc;
+            CATEGORIA:       r.Cat;
+            UNIDAD:          r.Und;
+            EXISTENCIA:      r.Exi;
+            MINIMO:          r.Min;
+            ESTANTE:         r.Est;
+            COMPRADOR:       r.Comp;
+            COSTO:           r.Cos;
+            BODEGA_ORIGEN:   r.BodOrig;
+            BODEGA_DESTINO:  r.BodDest;
+            TIPO:            r.Tipo;
+            CODIGO_SUGERIDO: r.CodSug;
+            NOTA:            r.Nota;
+            CODIGO_FINAL:    r.CodFin;
+            ESTADO:          r.Estado;
+            DECISION:        If(r.Estado = "OK"; "AUTOMATICO"; "");
+            REVISADO_POR:    ""
+        }
+    )
+);;
+Clear(colMigP);;
+Clear(colMigM);;
+Clear(colMig);;
+Set(varGuardando; false);;
+Select(btnMigCargar);;
+Notify("Analisis terminado. Revise los casos marcados."; NotificationType.Success)
+--------------------------------------------------------------------------------
+Notas:
+- Lee PRODUCTOS y BMANTENIMIENTO completos (hasta 2000 filas cada una).
+  Compare el total de lblMigResumen con el numero de elementos de las dos
+  listas en SharePoint; si no cuadra, alguna lista paso de 2000.
+- Con unos 2000 articulos el analisis puede tardar unos minutos. No cierre.
+- Si BMANTENIMIENTO tiene una columna de costo, ponga Cos: Coalesce(m.SU_COLUMNA; 0)
+  en el bloque de lectura de BMANTENIMIENTO.
+
+
+################################################################################
+PARTE 6 - PASO 2: REVISAR Y DECIDIR
+################################################################################
+
+Para cada caso marcado REVISAR, la tarjeta muestra el articulo de origen, el
+caso, la nota (con que se parece o con que choca) y el codigo sugerido.
+Botones:
+   USAR ESTE CODIGO   une el articulo al codigo de la caja (sugerido o el que
+                      usted escriba). Debe existir en PRODUCTOS o en otra fila
+                      ya aprobada de la migracion.
+   CREAR NUEVO        le dara un codigo nuevo (PREFIJO + numero) en el paso 3.
+   CONSERVAR SU CODIGO deja el codigo que traia. No disponible si choca.
+   DESCARTAR          no se migra (articulos que ya no existen, basura).
+
+CONTROL NUEVO : txtMigBuscar
+TIPO          : ModernTextInput
+UBICACION     : cntMigFiltros
+   Placeholder   : ="Buscar codigo, nombre o bodega"
+   TriggerOutput : =TriggerOutput.Delayed
+   OnChange      : =Set(varMigBuscar; Self.Text)
+   Width         : =320
+   Height        : =38
+
+CONTROL NUEVO : btnMigTipo
+TIPO          : Classic/Button
+UBICACION     : cntMigFiltros
+   Width      : =300
+   Height     : =38
+   Fill       : =ColorValue(nfCol.Surface2)
+   Color      : =ColorValue(nfCol.Ink)
+   Text       : ="Caso: " & Lower(varMigTipo) & "   v"
+   OnSelect   :
+=Set(
+    varMigTipo;
+    Switch(
+        varMigTipo;
+        "TODOS";                         "CODIGO CHOCA";
+        "CODIGO CHOCA";                  "MISMO NOMBRE, OTRO CODIGO";
+        "MISMO NOMBRE, OTRO CODIGO";     "MISMO CODIGO, NOMBRE PARECIDO";
+        "MISMO CODIGO, NOMBRE PARECIDO"; "NOMBRE PARECIDO";
+        "NOMBRE PARECIDO";               "DUPLICADO EN MANTENIMIENTO";
+        "DUPLICADO EN MANTENIMIENTO";    "CODIGO CHOCA EN MANTENIMIENTO";
+        "CODIGO CHOCA EN MANTENIMIENTO"; "CODIGO REPETIDO EN PRODUCTOS";
+        "CODIGO REPETIDO EN PRODUCTOS";  "NUEVO";
+        "TODOS"
+    )
+)
+(El caso "NUEVO" en revision = articulos nuevos cuya bodega no se encontro.)
+
+CONTROL NUEVO : galMigRev
+TIPO          : Gallery vertical (en blanco)
+UBICACION     : cntVMigracion, al final
+   FillPortions : =1
+   WrapCount    : =Max(1; RoundDown(Self.Width / 420; 0))
+   TemplateSize : =250
+   TemplatePadding : =6
+   Items        :
+--------------------------------------------------------------------------------
+=With(
+    {palabras: Filter(Split(Lower(Trim(varMigBuscar)); " ") As w; !IsBlank(w.Value))};
+    Sort(
+        Filter(
+            colMigRev As r;
+            Or(varMigTipo = "TODOS"; r.TIPO = varMigTipo);
+            CountRows(
+                Filter(
+                    palabras As w;
+                    !(w.Value in Lower(r.CODIGO_ORIGEN & " " & r.DESCRIPCION & " " & r.BODEGA_ORIGEN & " " & r.CODIGO_SUGERIDO))
+                )
+            ) = 0
+        );
+        TIPO & " " & DESCRIPCION;
+        SortOrder.Ascending
+    )
+)
+--------------------------------------------------------------------------------
+
+Hijo de galMigRev:
+cntMigCard (GroupContainer vertical AutoLayout)
+   Width  : =Parent.TemplateWidth
+   Height : =Parent.TemplateHeight - 4
+   Fill   : =ColorValue(nfCol.Surface)
+   BorderColor : =ColorValue(nfCol.Line)
+   BorderThickness : =1
+   Radius (4) : =nfRadio
+   Padding (4) : =10
+   LayoutGap : =4
+
+   Hijos en orden:
+
+   lblMigTipoCard (Label)   Height =24   Size =9   FontWeight =FontWeight.Semibold
+      Text  : =ThisItem.TIPO
+      Fill  : =If("CHOCA" in ThisItem.TIPO; ColorValue(nfCol.RedSoft); ColorValue(nfCol.AmberSoft))
+      Color : =If("CHOCA" in ThisItem.TIPO; ColorValue(nfCol.Red); ColorValue(nfCol.Amber))
+
+   lblMigOrigen (Label)     Height =18   Size =9   Color =ColorValue(nfCol.Muted)
+      Text : =ThisItem.ORIGEN & "   ·   " & ThisItem.BODEGA_ORIGEN & "   ·   existencia " & ThisItem.EXISTENCIA
+
+   lblMigDesc (Label)       Height =36   Size =11  FontWeight =FontWeight.Semibold   Wrap =true
+      Text : =ThisItem.CODIGO_ORIGEN & "   " & ThisItem.DESCRIPCION
+
+   lblMigNota (Label)       Height =40   Size =9   Wrap =true   Color =ColorValue(nfCol.Blue)
+      Text : =ThisItem.NOTA
+
+   cmbMigBod (ModernCombobox)   Height =36
+      Items                : =Sort(Filter(colMisBod; B <> "TODAS"); O; SortOrder.Ascending)
+      ItemDisplayText      : =ThisItem.N
+      SelectMultiple       : =false
+      DefaultSelectedItems : =Filter(colMisBod; B = ThisItem.BODEGA_DESTINO)
+      InputTextPlaceholder : ="Bodega destino"
+      Visible              : =IsBlank(ThisItem.BODEGA_DESTINO)
+      OnChange             :
+=Patch(INV_Migracion; LookUp(INV_Migracion; ID = ThisItem.ID); {BODEGA_DESTINO: Self.Selected.B});;
+UpdateIf(colMigRev; ID = ThisItem.ID; {BODEGA_DESTINO: Self.Selected.B})
+
+   cntMigCodigo (GroupContainer horizontal)   Height =40   LayoutGap =6
+      txtMigCod (Classic/TextInput)   Width =150   Height =36
+         Default  : =ThisItem.CODIGO_SUGERIDO
+         HintText : ="Codigo a usar"
+      btnMigUsar (Classic/Button)     FillPortions =1   Height =36
+         Text     : ="Usar este codigo"
+         Fill     : =ColorValue(nfCol.Accent)
+         Color    : =Color.White
+         DisplayMode : =If(Or(IsBlank(Trim(txtMigCod.Text)); IsBlank(ThisItem.BODEGA_DESTINO)); DisplayMode.Disabled; DisplayMode.Edit)
+         OnSelect :
+--------------------------------------------------------------------------------
+=With(
+    {cod: Upper(Trim(txtMigCod.Text))};
+    If(
+        cod <> "NUEVO"
+            && IsBlank(LookUp(PRODUCTOS; CODIGO = cod))
+            && IsBlank(LookUp(INV_Migracion; CODIGO_FINAL = cod && ESTADO = "OK"));
+        Notify("El codigo " & cod & " no existe en PRODUCTOS ni en otra fila aprobada."; NotificationType.Error);
+
+        Patch(
+            INV_Migracion;
+            LookUp(INV_Migracion; ID = ThisItem.ID);
+            {
+                CODIGO_FINAL: cod;
+                ESTADO:       "OK";
+                DECISION:     If(cod = "NUEVO"; "CREAR NUEVO"; "UNIR A " & cod);
+                REVISADO_POR: nfUser.Nombre
+            }
+        );;
+        RemoveIf(colMigRev; ID = ThisItem.ID)
+    )
+)
+--------------------------------------------------------------------------------
+
+   cntMigBotones (GroupContainer horizontal)   Height =40   LayoutGap =6
+      btnMigNuevo (Classic/Button)   FillPortions =1   Height =36
+         Text     : ="Crear nuevo"
+         DisplayMode : =If(IsBlank(ThisItem.BODEGA_DESTINO); DisplayMode.Disabled; DisplayMode.Edit)
+         OnSelect :
+=Patch(
+    INV_Migracion;
+    LookUp(INV_Migracion; ID = ThisItem.ID);
+    {CODIGO_FINAL: "NUEVO"; ESTADO: "OK"; DECISION: "CREAR NUEVO"; REVISADO_POR: nfUser.Nombre}
+);;
+RemoveIf(colMigRev; ID = ThisItem.ID)
+
+      btnMigMantener (Classic/Button)   FillPortions =1   Height =36
+         Text     : ="Conservar su codigo"
+         DisplayMode :
+=If(
+    Or(
+        IsBlank(ThisItem.BODEGA_DESTINO);
+        ThisItem.TIPO in ["CODIGO CHOCA"; "CODIGO CHOCA EN MANTENIMIENTO"; "CODIGO REPETIDO EN PRODUCTOS"]
+    );
+    DisplayMode.Disabled;
+    DisplayMode.Edit
+)
+         OnSelect :
+=Patch(
+    INV_Migracion;
+    LookUp(INV_Migracion; ID = ThisItem.ID);
+    {CODIGO_FINAL: ThisItem.CODIGO_ORIGEN; ESTADO: "OK"; DECISION: "CONSERVAR CODIGO"; REVISADO_POR: nfUser.Nombre}
+);;
+RemoveIf(colMigRev; ID = ThisItem.ID)
+
+      btnMigDescartar (Classic/Button)   Width =110   Height =36
+         Text     : ="Descartar"
+         Fill     : =ColorValue(nfCol.RedSoft)
+         Color    : =ColorValue(nfCol.Red)
+         OnSelect :
+=Patch(
+    INV_Migracion;
+    LookUp(INV_Migracion; ID = ThisItem.ID);
+    {ESTADO: "DESCARTADO"; DECISION: "DESCARTADO"; REVISADO_POR: nfUser.Nombre}
+);;
+RemoveIf(colMigRev; ID = ThisItem.ID)
+
+GUIA RAPIDA PARA DECIDIR
+  MISMO CODIGO, NOMBRE PARECIDO -> casi siempre es el mismo: "Usar este codigo".
+  CODIGO CHOCA                  -> son productos distintos: "Crear nuevo"
+                                   (o "Usar" si la nota dice que ya existe con
+                                   otro codigo).
+  MISMO NOMBRE, OTRO CODIGO     -> es el mismo producto: "Usar este codigo"
+                                   (queda en PRODUCTOS con UN solo codigo).
+  NOMBRE PARECIDO               -> compare: si es el mismo, "Usar"; si solo se
+                                   parece (1/2 vs 3/4), "Conservar su codigo".
+  DUPLICADO EN MANTENIMIENTO    -> "Usar este codigo" para unir los dos.
+  CODIGO CHOCA EN MANTENIMIENTO -> a uno de los dos: "Crear nuevo".
+
+Despues de decidir varios, presione "Actualizar" para refrescar los totales.
+
+
+################################################################################
+PARTE 7 - PASO 3: CREAR LOS CODIGOS QUE FALTAN EN PRODUCTOS
+################################################################################
+
+Crea en PRODUCTOS:
+  a) los marcados "Crear nuevo"  -> codigo PREFIJO de categoria + ID (igual
+     que Crear codigos), y lo anota en CODIGO_FINAL.
+  b) los de mantenimiento que conservan su codigo y no estan en PRODUCTOS.
+No toca existencias todavia.
+
+CONTROL NUEVO : btnMigCodigos
+TIPO          : Classic/Button
+UBICACION     : cntMigPasos
+   Text        : ="3. Crear codigos"
+   Width       : =160
+   Height      : =42
+   Fill        : =ColorValue(nfCol.Nav)
+   Color       : =Color.White
+   DisplayMode : =If(
+                      Or(
+                          varGuardando;
+                          IsEmpty(colMigTodo);
+                          CountRows(Filter(colMigTodo; ESTADO = "REVISAR")) > 0
+                      );
+                      DisplayMode.Disabled;
+                      DisplayMode.Edit
+                  )
+   OnSelect    :
+--------------------------------------------------------------------------------
+=Set(varGuardando; true);;
+Refresh(INV_Migracion);;
+Refresh(PRODUCTOS);;
+ClearCollect(colMigOk; Filter(INV_Migracion; ESTADO = "OK"));;
+
+/* a) codigos nuevos */
+ForAll(
+    Filter(colMigOk; CODIGO_FINAL = "NUEVO") As r;
+    With(
+        {
+            creado: Patch(
+                PRODUCTOS;
+                Defaults(PRODUCTOS);
+                {
+                    CODIGO:             "GENERANDO";
+                    DESCRIPCION:        r.DESCRIPCION;
+                    CATEGORIA:          r.CATEGORIA;
+                    'UNIDAD MEDIDA':    r.UNIDAD;
+                    CRITERIO:           r.MINIMO;
+                    ESTANTE:            r.ESTANTE;
+                    BODEGA:             r.BODEGA_DESTINO;
+                    CorreoComprador:    r.COMPRADOR;
+                    EXISTENCIA:         0;
+                    ACTIVO:             true;
+                    'REQUIERE_PERSONA': false;
+                    CREADO_POR:         nfPersonaUser;
+                    FECHA_CREACION:     Now()
+                }
+            )
+        };
+        With(
+            {cod: Upper(Left(r.CATEGORIA; 4)) & creado.ID};
+            Patch(PRODUCTOS; creado; {CODIGO: cod});;
+            Patch(INV_Migracion; LookUp(INV_Migracion; ID = r.ID); {CODIGO_FINAL: cod})
+        )
+    )
+);;
+
+/* b) codigos que se conservan y aun no estan en PRODUCTOS */
+Refresh(PRODUCTOS);;
+ClearCollect(colMigCodP; ForAll(PRODUCTOS As p; {Cod: Upper(Trim(p.CODIGO))}));;
+ForAll(
+    Distinct(
+        Filter(colMigOk; CODIGO_FINAL <> "NUEVO" && !IsBlank(CODIGO_FINAL) && !(CODIGO_FINAL in colMigCodP.Cod));
+        CODIGO_FINAL
+    ) As k;
+    With(
+        {r: LookUp(colMigOk; CODIGO_FINAL = k.Value)};
+        Patch(
+            PRODUCTOS;
+            Defaults(PRODUCTOS);
+            {
+                CODIGO:             k.Value;
+                DESCRIPCION:        r.DESCRIPCION;
+                CATEGORIA:          r.CATEGORIA;
+                'UNIDAD MEDIDA':    r.UNIDAD;
+                CRITERIO:           r.MINIMO;
+                ESTANTE:            r.ESTANTE;
+                BODEGA:             r.BODEGA_DESTINO;
+                CorreoComprador:    r.COMPRADOR;
+                EXISTENCIA:         0;
+                ACTIVO:             true;
+                'REQUIERE_PERSONA': false;
+                CREADO_POR:         nfPersonaUser;
+                FECHA_CREACION:     Now()
+            }
+        )
+    )
+);;
+
+Clear(colMigOk);;
+Clear(colMigCodP);;
+Refresh(PRODUCTOS);;
+Set(varGuardando; false);;
+Select(btnMigCargar);;
+Notify("Codigos creados. Siga con 4. Cargar existencias."; NotificationType.Success)
+--------------------------------------------------------------------------------
+(REQUIERE_PERSONA se corrige al final con btnCorregirEPP, Parte 9.)
+
+
+################################################################################
+PARTE 8 - PASO 4: CARGAR EXISTENCIAS (por lotes de 150)
+################################################################################
+
+Agrupa por CODIGO_FINAL|BODEGA_DESTINO. Si varias filas de origen terminan en la
+misma llave (por ejemplo dos articulos de mantenimiento que eran el mismo), SUMA
+sus existencias. Si la fila ya existe en INV_Existencias (las de Bodega General
+que creo Button2), la ACTUALIZA con la existencia del dia de la migracion; si no
+existe, la CREA. Marca las filas como MIGRADO y recalcula PRODUCTOS.EXISTENCIA.
+Presione el boton varias veces hasta que diga "0 pendientes".
+
+CONTROL NUEVO : btnMigExistencias
+TIPO          : Classic/Button
+UBICACION     : cntMigPasos
+   Text        : ="4. Cargar existencias (" & CountRows(Filter(colMigTodo; ESTADO = "OK")) & ")"
+   Width       : =230
+   Height      : =42
+   Fill        : =ColorValue(nfCol.Accent)
+   Color       : =Color.White
+   DisplayMode : =If(
+                      Or(
+                          varGuardando;
+                          CountRows(Filter(colMigTodo; ESTADO = "OK")) = 0;
+                          CountRows(Filter(colMigTodo; ESTADO = "REVISAR")) > 0;
+                          CountRows(Filter(colMigTodo; ESTADO = "OK"; CODIGO_FINAL = "NUEVO")) > 0
+                      );
+                      DisplayMode.Disabled;
+                      DisplayMode.Edit
+                  )
+   OnSelect    :
+--------------------------------------------------------------------------------
+=Set(varGuardando; true);;
+Refresh(INV_Migracion);;
+Refresh(INV_Existencias);;
+ClearCollect(colMigOk; Filter(INV_Migracion; ESTADO = "OK"));;
+ClearCollect(
+    colMigKeys;
+    FirstN(
+        Distinct(
+            ForAll(colMigOk As r; {K: r.CODIGO_FINAL & "|" & r.BODEGA_DESTINO});
+            K
+        );
+        150
+    )
+);;
+
+ForAll(
+    colMigKeys As k;
+    With(
+        {filas: Filter(colMigOk; CODIGO_FINAL & "|" & BODEGA_DESTINO = k.Value)};
+        With(
+            {
+                r:    First(filas);
+                ex:   LookUp(INV_Existencias; Title = k.Value);
+                prod: LookUp(PRODUCTOS; CODIGO = First(filas).CODIGO_FINAL);
+                ant:  Concat(Distinct(Filter(filas; CODIGO_ORIGEN <> CODIGO_FINAL); CODIGO_ORIGEN); Value; ", ")
+            };
+            If(
+                IsBlank(ex);
+                Patch(
+                    INV_Existencias;
+                    Defaults(INV_Existencias);
+                    {
+                        Title:           k.Value;
+                        CODIGO:          r.CODIGO_FINAL;
+                        BODEGA:          r.BODEGA_DESTINO;
+                        PROYECTO:        "";
+                        DESCRIPCION:     Coalesce(prod.DESCRIPCION; r.DESCRIPCION);
+                        CATEGORIA:       Coalesce(prod.CATEGORIA; r.CATEGORIA);
+                        UNIDAD:          Coalesce(prod.'UNIDAD MEDIDA'; r.UNIDAD);
+                        EXISTENCIA:      Sum(filas; EXISTENCIA);
+                        MINIMO:          Max(filas; MINIMO);
+                        ESTANTE:         r.ESTANTE;
+                        CorreoComprador: r.COMPRADOR;
+                        REQ_PERSONA:     Coalesce(prod.'REQUIERE_PERSONA'; false);
+                        COSTO_ULT:       Max(filas; COSTO);
+                        ACTIVO:          true;
+                        CODIGO_ANT:      ant
+                    }
+                );
+                Patch(
+                    INV_Existencias;
+                    ex;
+                    {
+                        DESCRIPCION:     Coalesce(prod.DESCRIPCION; ex.DESCRIPCION);
+                        CATEGORIA:       Coalesce(prod.CATEGORIA; ex.CATEGORIA);
+                        UNIDAD:          Coalesce(prod.'UNIDAD MEDIDA'; ex.UNIDAD);
+                        EXISTENCIA:      Sum(filas; EXISTENCIA);
+                        MINIMO:          Max(filas; MINIMO);
+                        ESTANTE:         Coalesce(r.ESTANTE; ex.ESTANTE);
+                        CorreoComprador: Coalesce(r.COMPRADOR; ex.CorreoComprador);
+                        COSTO_ULT:       If(Max(filas; COSTO) > 0; Max(filas; COSTO); ex.COSTO_ULT);
+                        ACTIVO:          true;
+                        CODIGO_ANT:      ant
+                    }
+                )
+            );;
+            ForAll(
+                filas As f;
+                Patch(INV_Migracion; LookUp(INV_Migracion; ID = f.ID); {ESTADO: "MIGRADO"})
+            )
+        )
+    )
+);;
+
+/* total consolidado en PRODUCTOS de los codigos de este lote */
+Refresh(INV_Existencias);;
+ForAll(
+    Distinct(ForAll(colMigKeys As k; {C: First(Split(k.Value; "|")).Value}); C) As c;
+    Patch(
+        PRODUCTOS;
+        LookUp(PRODUCTOS; CODIGO = c.Value);
+        {EXISTENCIA: Sum(Filter(INV_Existencias; CODIGO = c.Value); EXISTENCIA)}
+    )
+);;
+
+Clear(colMigKeys);;
+Clear(colMigOk);;
+Set(varGuardando; false);;
+Select(btnMigCargar);;
+Notify("Lote cargado. Presione de nuevo hasta que no queden pendientes."; NotificationType.Success)
+--------------------------------------------------------------------------------
+IMPORTANTE: la existencia se REEMPLAZA (no se suma) con la del dia de la
+migracion. Por eso se hace UNA sola vez y con las apps viejas detenidas.
+
+
+################################################################################
+PARTE 9 - PASO 5: VERIFICAR Y LIMPIAR
+################################################################################
+
+9.1 VERIFICAR
+  [ ] lblMigResumen: 0 por revisar, 0 listos, todo MIGRADO o DESCARTADO.
+  [ ] Elija 5 codigos de BG y 5 de mantenimiento al azar y compare la
+      existencia del Catalogo contra el Excel de respaldo.
+  [ ] Busque en Salidas un codigo viejo de mantenimiento que se unio a otro:
+      debe aparecer el articulo con su codigo nuevo (Parte 10).
+  [ ] PRODUCTOS.EXISTENCIA de un codigo que esta en BG y en MT = suma de ambas.
+  [ ] Recomendado: un Conteo fisico por bodega en la primera semana. Asi
+      cualquier diferencia que traian las listas viejas queda corregida con
+      autorizacion.
+
+9.2 EPP
+  Presione btnCorregirEPP una vez (los codigos nuevos de EPP quedan con
+  "requiere persona" correcto).
+
+9.3 REINICIAR (solo si el analisis salio mal y NADA se ha migrado)
+CONTROL NUEVO : btnMigReiniciar
+TIPO          : Classic/Button
+UBICACION     : cntMigPasos
+   Text        : ="Reiniciar analisis"
+   Width       : =160
+   Height      : =42
+   Fill        : =ColorValue(nfCol.RedSoft)
+   Color       : =ColorValue(nfCol.Red)
+   DisplayMode : =If(Or(varGuardando; IsEmpty(colMigTodo); CountRows(Filter(colMigTodo; ESTADO = "MIGRADO")) > 0);
+                     DisplayMode.Disabled; DisplayMode.Edit)
+   OnSelect    :
+=Set(varGuardando; true);;
+Refresh(INV_Migracion);;
+RemoveIf(INV_Migracion; true);;
+Set(varGuardando; false);;
+Select(btnMigCargar);;
+Notify("Mesa de trabajo vacia. Puede volver a analizar."; NotificationType.Information)
+(Una vez que algo esta MIGRADO ya no se puede reiniciar: es la bitacora.)
+
+9.4 LIMPIEZA FINAL (cuando todo cuadra)
+  - Elimine Button2, btnRepararBodegas y btnCorregirEPP.
+  - Cambie btnIrMigracion a Visible = false (deje INV_Migracion como bitacora).
+  - Las apps viejas quedan solo para consulta de historial.
+
+
+################################################################################
+PARTE 10 - CODIGO ANTERIOR VISIBLE EN LA APP
+################################################################################
+
+Para que al escribir un codigo viejo de mantenimiento aparezca el articulo:
+
+CONTROL   : btnCargarStock   (hijo directo de scrPrincipal)
+PROPIEDAD OnSelect:   (igual a la v3, con CodigoAnt en el registro y en Busca)
+--------------------------------------------------------------------------------
+=Clear(colStock);;
+ForAll(
+    If(
+        varProyStock = "@TODOS";
+        ForAll(nfMisProyectos As p; {B: "@P"; P: p.Title});
+        !IsBlank(varProyStock);
+        Table({B: "@P"; P: varProyStock});
+        varBodStock = "TODAS";
+        ForAll(Filter(colMisBod; B <> "TODAS") As m; {B: m.B; P: ""});
+        Table({B: varBodStock; P: ""})
+    ) As b;
+    Collect(
+        colStock;
+        ForAll(
+            If(
+                b.B = "@P";
+                Filter(INV_Existencias; PROYECTO = b.P);
+                Filter(INV_Existencias; BODEGA = b.B)
+            ) As e;
+            {
+                Id:          e.ID;
+                Clave:       e.Title;
+                Codigo:      e.CODIGO;
+                Descripcion: e.DESCRIPCION;
+                Categoria:   e.CATEGORIA;
+                Bodega:      e.BODEGA;
+                BodegaNom:   Coalesce(LookUp(nfBodegasAll; Title = e.BODEGA).NOMBRE; e.BODEGA);
+                Proyecto:    Coalesce(e.PROYECTO; "");
+                Unidad:      Coalesce(e.UNIDAD; "");
+                Existencia:  Coalesce(e.EXISTENCIA; 0);
+                Minimo:      Coalesce(e.MINIMO; 0);
+                Estante:     Coalesce(e.ESTANTE; "");
+                Comprador:   Coalesce(e.CorreoComprador; "");
+                ReqPersona:  Coalesce(e.REQ_PERSONA; false);
+                Costo:       Coalesce(e.COSTO_ULT; 0);
+                Habilitado:  Coalesce(e.ACTIVO; false);
+                Lote:        Coalesce(e.LOTE; "");
+                VenceTxt:    If(IsBlank(e.VENCE); ""; Text(e.VENCE; "dd/mm/yyyy"));
+                Ingrediente: Coalesce(e.INGREDIENTE; "");
+                CodigoAnt:   Coalesce(e.CODIGO_ANT; "");
+                Busca:       Lower(
+                                 e.CODIGO & " " & e.DESCRIPCION & " " & e.CATEGORIA & " " &
+                                 Coalesce(e.UNIDAD; "") & " " & e.BODEGA & " " &
+                                 Coalesce(e.ESTANTE; "") & " " & Coalesce(e.PROYECTO; "") & " " &
+                                 Coalesce(LookUp(nfProyectos; Title = e.PROYECTO).NOMBRE; "") & " " &
+                                 Coalesce(e.LOTE; "") & " " & Coalesce(e.INGREDIENTE; "") & " " &
+                                 Coalesce(e.CODIGO_ANT; "")
+                             )
+            }
+        )
+    )
+)
+--------------------------------------------------------------------------------
+
+App.Formulas - nfStockVacio (REEMPLAZAR, agrega CodigoAnt):
+--------------------------------------------------------------------------------
+nfStockVacio = {
+    Id:          0;
+    Clave:       "";
+    Codigo:      "";
+    Descripcion: "";
+    Categoria:   "";
+    Bodega:      "";
+    BodegaNom:   "";
+    Proyecto:    "";
+    Unidad:      "";
+    Existencia:  0;
+    Minimo:      0;
+    Estante:     "";
+    Comprador:   "";
+    ReqPersona:  false;
+    Costo:       0;
+    Habilitado:  true;
+    Lote:        "";
+    VenceTxt:    "";
+    Ingrediente: "";
+    CodigoAnt:   "";
+    Busca:       ""
+};;
+--------------------------------------------------------------------------------
+(Despues: clic derecho en App > Ejecutar OnStart.)
+
+CONTROL   : lblCatExtra   (Catalogo > galCatalogo > cntCat > cntCatTexto)
+PROPIEDAD Text:
+=Concat(
+    Filter(
+        Table(
+            {T: If(App.Width < 1200; ThisItem.Categoria; "")};
+            {T: If(App.Width < 1200; ThisItem.BodegaNom & If(IsBlank(ThisItem.Proyecto); ""; " · " & ThisItem.Proyecto); "")};
+            {T: If(IsBlank(ThisItem.CodigoAnt); ""; "Antes: " & ThisItem.CodigoAnt)};
+            {T: If(IsBlank(ThisItem.Ingrediente); ""; "Ingrediente: " & ThisItem.Ingrediente)};
+            {T: If(IsBlank(ThisItem.Lote); ""; "Lote " & ThisItem.Lote)};
+            {T: If(IsBlank(ThisItem.VenceTxt); ""; "Vence " & ThisItem.VenceTxt)};
+            {T: If(IsBlank(ThisItem.Estante); ""; "Estante " & ThisItem.Estante)}
+        );
+        !IsBlank(T)
+    );
+    T;
+    "   ·   "
+)
+
+================================================================================
+FIN
+================================================================================

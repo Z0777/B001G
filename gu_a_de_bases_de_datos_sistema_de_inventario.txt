@@ -1,0 +1,542 @@
+================================================================================
+GUIA DE CONFIGURACION Y CARGA DE BASES DE DATOS (SHAREPOINT)
+Sistema de Inventario de Bodegas (Power Apps)
+================================================================================
+
+INDICE GENERAL
+--------------------------------------------------------------------------------
+0. REGLAS CRITICAS DE SHAREPOINT ANTES DE CREAR LISTAS
+1. ORDEN RECOMENDADO DE CREACION Y CARGA INICIAL
+2. DETALLE POR BASE DE DATOS (11 LISTAS):
+   [01] INV_Bodegas          (Catalogo de bodegas - CARGA MANUAL OBLIGATORIA)
+   [02] INV_Acceso           (Usuarios, roles y permisos - CARGA MANUAL OBLIGATORIA)
+   [03] TRZ_Proveedores      (Catalogo de proveedores - CARGA MANUAL / APP)
+   [04] CATALOGO_PERSONAL1   (Personal para asignacion de EPP - CARGA MANUAL)
+   [05] PRODUCTOS            (Catalogo maestro de articulos - CARGA INICIAL / APP)
+   [06] INV_Existencias      (Stock por producto, bodega y proyecto - MIGRACION / APP)
+   [07] INV_Proyectos        (Proyectos abiertos por area - APP / MANUAL)
+   [08] SALIDAS              (Solicitudes, entregas, devoluciones y ajustes - APP)
+   [09] INGRESOS             (Compras, devoluciones, traslados y ajustes - APP)
+   [10] INV_Conteos          (Borradores y conteos fisicos - APP)
+   [11] INV_Bajas            (Articulos dados de baja - APP)
+3. PROCEDIMIENTO DE PUESTA EN MARCHA (BOTONES DE MIGRACION DE LA APP)
+4. VERIFICACION DE LISTAS FIJAS EN APP.FORMULAS Y CONECTORES
+
+
+================================================================================
+0. REGLAS CRITICAS DE SHAREPOINT ANTES DE CREAR LISTAS
+================================================================================
+
+1) NOMBRES EXACTOS DE COLUMNAS:
+   Crea cada columna respetando EXACTAMENTE mayusculas, espacios y guiones bajos.
+   Si creas una columna con otro nombre y luego la renombras, SharePoint conserva
+   el nombre interno viejo y Power Apps puede fallar. Si te equivocas, eliminala
+   y vuelvela a crear bien escrita.
+
+2) COLUMNA "Title" (Titulo) EN SHAREPOINT:
+   SharePoint crea la columna "Title" como OBLIGATORIA por defecto.
+   - En las listas donde la app SI guarda Title (INV_Bodegas, INV_Acceso,
+     INV_Existencias, INV_Proyectos, INV_Conteos, INV_Bajas, TRZ_Proveedores):
+     dejala obligatoria.
+   - En las listas donde la app NO guarda Title (PRODUCTOS, SALIDAS, INGRESOS,
+     CATALOGO_PERSONAL1): ve a Configuracion de lista > Columnas > Title y
+     cambia "Requerir que esta columna contenga informacion" a NO. Si no haces
+     esto, los Patch() desde Power Apps daran error al guardar.
+
+3) COLUMNAS DE OPCION (CHOICE):
+   En las columnas marcadas como [Opcion / Choice], selecciona "Menu desplegable"
+   y "Permitir seleccion multiple = NO". Escribe las opciones exactamente en
+   MAYUSCULAS y sin tildes (tal como se listan abajo).
+
+4) TIPOS DE DATO EN CORREOS Y CLAVES:
+   - Todos los correos en INV_Acceso y INV_Bodegas deben ingresarse en
+     MINUSCULAS (ejemplo: juan.perez@empresa.com).
+   - Los codigos de bodega en todas las listas deben ser el CODIGO CORTO
+     (ejemplo: BG), NUNCA el nombre largo ("Bodega General").
+
+5) INDICES RECOMENDADOS (para evitar limites de delegacion > 5,000 filas):
+   En Configuracion de lista > Columnas indexadas, crea indices en:
+   - INV_Existencias: Title, BODEGA, CODIGO, PROYECTO, ACTIVO
+   - SALIDAS:         FECHA, BODEGA, ESTADO, CONFIRMA, CORREO_SOLICITA
+   - INGRESOS:        FECHA, BODEGA, CODIGO
+   - INV_Conteos:     FOLIO, BODEGA, ESTADO, CORREO_AUTORIZA
+
+
+================================================================================
+1. ORDEN RECOMENDADO DE CREACION Y CARGA INICIAL
+================================================================================
+
+Paso 1: Crear las 11 listas en SharePoint con sus columnas exactas.
+Paso 2: Cargar manualmente [01] INV_Bodegas (al menos la Bodega General "BG").
+Paso 3: Cargar manualmente tu usuario ADMIN en [02] INV_Acceso.
+Paso 4: Cargar catalogos de apoyo: [03] TRZ_Proveedores y [04] CATALOGO_PERSONAL1.
+Paso 5: Cargar productos iniciales en [05] PRODUCTOS (o crearlos desde la app).
+Paso 6: Ejecutar los botones de migracion en la app para poblar [06] INV_Existencias
+        (ver Seccion 3).
+Paso 7: Las listas [07] a [11] pueden iniciar vacias; la app las alimenta sola.
+
+
+================================================================================
+2. DETALLE POR BASE DE DATOS
+================================================================================
+
+--------------------------------------------------------------------------------
+[01] LISTA: INV_Bodegas
+--------------------------------------------------------------------------------
+Proposito: Define todas las bodegas del sistema, quien las administra, quien
+           autoriza sus conteos y si requieren confirmacion de entrega.
+Quien la llena: Configuracion manual inicial en SharePoint.
+Columna Title: OBLIGATORIA (guarda el codigo corto de la bodega).
+
+COLUMNAS:
+  Nombre columna     | Tipo SharePoint        | Obligatorio | Logica / Reglas
+  -------------------|------------------------|-------------|-------------------
+  Title              | Una linea de texto     | SI          | Codigo corto unico de la bodega (ej. BG, MANT, CROP). Es la llave usada en todo el sistema.
+  NOMBRE             | Una linea de texto     | SI          | Nombre completo visible (ej. Bodega General).
+  CORTO              | Una linea de texto     | SI          | Etiqueta corta para botones y moviles (ej. BG, Mant.).
+  AREA               | Una linea de texto     | SI          | Area duena de la bodega. Debe coincidir EXACTO con INV_Acceso.AREA (ej. BODEGA GENERAL, MANTENIMIENTO, CROP).
+  ES_GENERAL         | Si/No                  | SI          | "Si" SOLO para la Bodega General (BG). Todos los usuarios ven las bodegas con ES_GENERAL = Si.
+  CONFIRMA_ENTREGA   | Si/No                  | SI          | "Si" = las salidas quedan PENDIENTE para confirmar en pantalla ENT. "No" = salen directo como ENTREGADO.
+  PREFIJO_PROYECTO   | Una linea de texto     | Opcional    | Prefijo de 2-3 letras para nuevos proyectos (ej. BG, MT, CR). Genera codigos PROYBG-01.
+  CORREO_AUTORIZA    | Una linea de texto     | Recomendado | Correo en minusculas del gerente que autoriza conteos fisicos de esta bodega.
+  CORREO_ENCARGADO   | Una linea de texto     | Opcional    | Correo en minusculas del encargado (le da permisos de administracion sobre esta bodega).
+  ORDEN              | Numero (0 decimales)   | SI          | Numero para ordenar pestanas (1, 2, 3...). NO usar 99 (reservado para "TODAS").
+  ACTIVA             | Si/No                  | SI          | "Si" para mostrarla en la app. "No" para ocultarla.
+
+COMO INGRESAR LOS PRIMEROS ITEMS (Ejemplo):
+  Item 1 (OBLIGATORIO que exista una Bodega General):
+    Title:            BG
+    NOMBRE:           Bodega General
+    CORTO:            BG
+    AREA:             BODEGA GENERAL
+    ES_GENERAL:       Si
+    CONFIRMA_ENTREGA: Si
+    PREFIJO_PROYECTO: BG
+    CORREO_AUTORIZA:  gerente@empresa.com
+    CORREO_ENCARGADO: encargada.bg@empresa.com
+    ORDEN:            1
+    ACTIVA:           Si
+
+  Item 2 (Ejemplo bodega de area):
+    Title:            BMANT
+    NOMBRE:           Bodega Mantenimiento
+    CORTO:            MANT
+    AREA:             MANTENIMIENTO
+    ES_GENERAL:       No
+    CONFIRMA_ENTREGA: No
+    PREFIJO_PROYECTO: MT
+    CORREO_AUTORIZA:  gerente.mant@empresa.com
+    CORREO_ENCARGADO: encargado.mant@empresa.com
+    ORDEN:            2
+    ACTIVA:           Si
+
+
+--------------------------------------------------------------------------------
+[02] LISTA: INV_Acceso
+--------------------------------------------------------------------------------
+Proposito: Controla que usuarios entran, que rol tienen, a que bodegas acceden
+           y que permisos extra o revocados poseen.
+Quien la llena: Primer registro ADMIN manual en SharePoint; el resto desde la
+                pantalla "Accesos" de la propia app.
+Columna Title: OBLIGATORIA (guarda el correo electronico en minusculas).
+
+COLUMNAS:
+  Nombre columna   | Tipo SharePoint        | Obligatorio | Logica / Reglas
+  -----------------|------------------------|-------------|---------------------
+  Title (Titulo)   | Una linea de texto     | SI          | Correo del usuario EN MINUSCULAS (debe coincidir con User().Email).
+  NOMBRE           | Una linea de texto     | SI          | Nombre completo del usuario.
+  AREA             | Una linea de texto     | Condicional | Area de bodega para permisos. Debe coincidir EXACTO con INV_Bodegas.AREA. Obligatorio si ROL <> ADMIN.
+  AREA_USUARIO     | Una linea de texto     | SI          | Area a la que pertenece la persona (solicitante). Usar uno de los valores exactos de abajo.
+  ROL              | Opcion (Choice)        | SI          | Seleccion unica. Usar exactamente las 5 opciones de abajo.
+  RUTA_BG          | Si/No                  | SI          | "Si" si sus salidas se procesan en la app externa de Bodega General (guarda ProcesadoBodega = false). Normalmente "No".
+  ACTIVO           | Si/No                  | SI          | "Si" = usuario activo. Regla: un mismo correo solo debe tener UNA fila activa.
+  PERMISOS_EXTRA   | Una linea de texto     | Opcional    | Claves adicionales separadas por ";" en minusculas (ej. baja;ent).
+  PERMISOS_QUITAR  | Una linea de texto     | Opcional    | Claves a quitar del rol separadas por ";" en minusculas (ej. xls).
+
+OPCIONES EXACTAS PARA COLUMNA "ROL" (Choice):
+  - ADMIN              (Todos los permisos: *)
+  - ENCARGADO BODEGA   (Permisos: sal;cat;xls;ing;cont;cod;edit;rep. Si AREA = "BODEGA GENERAL", agrega automatico ent;codall)
+  - COMPRAS            (Permisos: sal;cat;xls;ing)
+  - GERENTE            (Permisos: sal;cat;xls;aut;rep)
+  - OPERATIVO          (Permisos: sal;cat;xls)
+
+VALORES VALIDOS PARA "AREA_USUARIO" (definidos en nfAreasSolicitante):
+  ADMINISTRACION | COCINA | CONSERJERIA | CROP | MANTENIMIENTO | NURSERY | SITE | SOLUCIONES DIGITALES
+
+CLAVES VALIDAS PARA "PERMISOS_EXTRA" / "PERMISOS_QUITAR":
+  sal    = Registrar salidas
+  ent    = Confirmar entrega
+  ing    = Registrar ingresos
+  cont   = Conteo fisico
+  aut    = Autorizar conteos
+  cod    = Crear codigos (en sus bodegas)
+  codall = Crear codigos (en cualquier bodega)
+  cat    = Ver catalogo
+  xls    = Descargar Excel
+  edit   = Editar y habilitar articulos
+  rep    = Reportes
+  baja   = Dar de baja
+  acc    = Administrar accesos
+
+COMO INGRESAR EL PRIMER ITEM (tu usuario Administrador):
+  Title:           tu.correo@empresa.com
+  NOMBRE:          Tu Nombre Completo
+  AREA:            BODEGA GENERAL
+  AREA_USUARIO:    SOLUCIONES DIGITALES
+  ROL:             ADMIN
+  RUTA_BG:         No
+  ACTIVO:          Si
+  PERMISOS_EXTRA:  (vacio)
+  PERMISOS_QUITAR: (vacio)
+
+
+--------------------------------------------------------------------------------
+[03] LISTA: TRZ_Proveedores
+--------------------------------------------------------------------------------
+Proposito: Catalogo de proveedores para la pantalla de Ingresos.
+Quien la llena: Carga inicial manual (Excel/SharePoint) o desde el popup de
+                Ingresos en la app.
+Columna Title: OBLIGATORIA (nombre del proveedor).
+
+COLUMNAS:
+  Nombre columna   | Tipo SharePoint        | Obligatorio | Logica / Reglas
+  -----------------|------------------------|-------------|---------------------
+  Title            | Una linea de texto     | SI          | Nombre o razon social del proveedor (recomendado en MAYUSCULAS).
+  Telefono         | Una linea de texto     | Opcional    | Telefono de contacto.
+  Nit              | Una linea de texto     | Opcional    | NIT del proveedor (usado en busquedas e ingresos).
+  Contacto         | Una linea de texto     | Opcional    | Nombre del vendedor o contacto.
+  Activo           | Si/No                  | SI          | "Si" para que aparezca en el sistema.
+
+EJEMPLO DE REGISTRO:
+  Title:    FERRETERIA EL CONSTRUCTOR S.A.
+  Telefono: 2222-3333
+  Nit:      1234567-8
+  Contacto: Carlos Lopez
+  Activo:   Si
+
+
+--------------------------------------------------------------------------------
+[04] LISTA: CATALOGO_PERSONAL1
+--------------------------------------------------------------------------------
+Proposito: Lista de colaboradores disponibles para asignar entregas de EPP.
+Quien la llena: Carga manual / importacion desde Excel en SharePoint.
+Columna Title: CAMBIAR A OPCIONAL (la app lee la columna "Nombre").
+
+COLUMNAS:
+  Nombre columna   | Tipo SharePoint        | Obligatorio | Logica / Reglas
+  -----------------|------------------------|-------------|---------------------
+  Nombre           | Una linea de texto     | SI          | Nombre completo del colaborador.
+  DEPARTAMENTO     | Una linea de texto     | Opcional    | Area o departamento del colaborador.
+  CODIGO           | Una linea de texto     | Opcional    | Codigo de empleado.
+  Activo           | Una linea de texto     | SI          | ATENCION: Es TEXTO, NO Si/No. Debe decir exactamente "SI" (mayusculas) para que aparezca en la app.
+
+EJEMPLO DE REGISTRO:
+  Nombre:       MARIO ANIBAL ARIONDA
+  DEPARTAMENTO: CROP
+  CODIGO:       EMP-0045
+  Activo:       SI
+
+
+--------------------------------------------------------------------------------
+[05] LISTA: PRODUCTOS
+--------------------------------------------------------------------------------
+Proposito: Catalogo maestro unico de articulos para toda la empresa.
+           Guarda la existencia consolidada (suma de todas las bodegas).
+Quien la llena: Carga inicial masiva (Excel/SharePoint) y nuevos codigos desde
+                la pantalla "Crear codigos" de la app.
+Columna Title: CAMBIAR A OPCIONAL (la app no escribe en Title).
+
+COLUMNAS:
+  Nombre columna     | Tipo SharePoint        | Obligatorio | Logica / Reglas
+  -------------------|------------------------|-------------|-------------------
+  CODIGO             | Una linea de texto     | SI          | Codigo unico del articulo (ej. COMB01, EQUI31). Al crear desde la app se genera como 4 letras de CATEGORIA + ID.
+  DESCRIPCION        | Una linea de texto     | SI          | Nombre/descripcion del producto.
+  CATEGORIA          | Una linea de texto     | SI          | Categoria en MAYUSCULAS. Para EPP usar EXACTO: "EQUIPO DE SEGURIDAD INDUSTRIAL".
+  UNIDAD MEDIDA      | Una linea de texto     | SI          | OJO AL ESPACIO EXACTO. Unidad (ej. Unidad, Galon, Litro, Par, Caja).
+  EXISTENCIA         | Numero (2 decimales)   | SI          | Existencia inicial o total acumulado. La app la recalcula sumando INV_Existencias.
+  CRITERIO           | Numero (2 decimales)   | Opcional    | Stock minimo de referencia (0 si no aplica).
+  ESTANTE            | Una linea de texto     | Opcional    | Ubicacion fisica en estanteria (ej. A-03).
+  BODEGA             | Una linea de texto     | SI          | Codigo corto de bodega principal (ej. BG). Si queda vacio, la migracion asigna "BG".
+  CorreoComprador    | Una linea de texto     | Opcional    | Correo(s) para alertas de bajo minimo (separados por ";" o ",").
+  REQUIERE_PERSONA   | Si/No                  | SI          | "Si" = obliga a asignar persona(s) al sacar el material (EPP).
+  INGREDIENTE        | Una linea de texto     | Opcional    | Ingrediente activo (solo para quimicos/agroquimicos).
+  ACTIVO             | Si/No                  | SI          | "Si" para mantener el producto activo.
+  CREADO_POR         | Persona o grupo        | Opcional    | Usuario que creo el codigo (seleccion unica, solo personas).
+  FECHA_CREACION     | Fecha y hora           | Opcional    | Fecha y hora de alta.
+
+EJEMPLO DE REGISTRO INICIAL:
+  CODIGO:           COMB01
+  DESCRIPCION:      ACEITE CASTROL 946 ML DOS TIEMPOS
+  CATEGORIA:        COMBUSTIBLES Y LUBRICANTES
+  UNIDAD MEDIDA:    Unidad
+  EXISTENCIA:       15
+  CRITERIO:         5
+  ESTANTE:          C-01
+  BODEGA:           BG
+  CorreoComprador:  compras@empresa.com
+  REQUIERE_PERSONA: No
+  INGREDIENTE:      (vacio)
+  ACTIVO:           Si
+
+
+--------------------------------------------------------------------------------
+[06] LISTA: INV_Existencias
+--------------------------------------------------------------------------------
+Proposito: Corazon operativo del inventario. Almacena el stock separado por
+           combinacion de Producto + Bodega (+ Proyecto opcional).
+Quien la llena: Se puebla automaticamente ejecutando el boton de migracion desde
+                PRODUCTOS, o al crear codigos / registrar ingresos desde la app.
+                Si la cargas manualmente, RESPETA ESTRICTAMENTE EL FORMATO DE Title.
+Columna Title: OBLIGATORIA (llave compuesta critica).
+
+FORMATO OBLIGATORIO DE "Title":
+  - Si es stock general (sin proyecto):  CODIGO|BODEGA
+    Ejemplo: COMB01|BG
+  - Si es stock de un proyecto:          CODIGO|BODEGA|PROYECTO
+    Ejemplo: COMB01|BG|PROYMT-01
+  IMPORTANTE: Sin espacios alrededor de la barra vertical "|".
+
+COLUMNAS:
+  Nombre columna   | Tipo SharePoint        | Obligatorio | Logica / Reglas
+  -----------------|------------------------|-------------|---------------------
+  Title            | Una linea de texto     | SI          | Llave unica: CODIGO|BODEGA o CODIGO|BODEGA|PROYECTO.
+  CODIGO           | Una linea de texto     | SI          | Igual a PRODUCTOS.CODIGO.
+  BODEGA           | Una linea de texto     | SI          | Codigo corto igual a INV_Bodegas.Title (ej. BG). NUNCA nombre largo.
+  PROYECTO         | Una linea de texto     | Opcional    | Codigo de INV_Proyectos.Title si pertenece a proyecto; VACIO si es stock general.
+  DESCRIPCION      | Una linea de texto     | SI          | Nombre del articulo.
+  CATEGORIA        | Una linea de texto     | SI          | Categoria del articulo.
+  UNIDAD           | Una linea de texto     | SI          | Unidad de medida.
+  EXISTENCIA       | Numero (2 decimales)   | SI          | Cantidad disponible actual en esa bodega/proyecto.
+  MINIMO           | Numero (2 decimales)   | SI          | Stock minimo en esta bodega (0 si no lleva alerta).
+  ESTANTE          | Una linea de texto     | Opcional    | Estante especifico en esta bodega.
+  CorreoComprador  | Una linea de texto     | Opcional    | Correo del comprador para alertas de esta bodega.
+  REQ_PERSONA      | Si/No                  | SI          | "Si" si requiere asignar persona(s) en salida (EPP).
+  COSTO_ULT        | Numero (2 decimales)   | SI          | Ultimo costo unitario en Quetzales (0 si se desconoce).
+  INGREDIENTE      | Una linea de texto     | Opcional    | Ingrediente activo (opcional).
+  LOTE             | Una linea de texto     | Opcional    | Numero de lote vigente.
+  VENCE            | Fecha y hora (Fecha)   | Opcional    | Fecha de vencimiento.
+  ACTIVO           | Si/No                  | SI          | "Si" = habilitado para salidas/catalogo; "No" = deshabilitado.
+
+
+--------------------------------------------------------------------------------
+[07] LISTA: INV_Proyectos
+--------------------------------------------------------------------------------
+Proposito: Proyectos por area para aislar material comprado para un fin especifico.
+Quien la llena: Se crea directamente desde la pantalla "Ingresos" (activar toggle
+                "Es para un proyecto") o manualmente en SharePoint.
+Columna Title: OBLIGATORIA (codigo del proyecto).
+
+COLUMNAS:
+  Nombre columna   | Tipo SharePoint        | Obligatorio | Logica / Reglas
+  -----------------|------------------------|-------------|---------------------
+  Title            | Una linea de texto     | SI          | Formato: PROY{PREFIJO}-{CORRELATIVO 2 digitos} (ej. PROYBG-01).
+  NOMBRE           | Una linea de texto     | SI          | Nombre descriptivo del proyecto (minimo 4 caracteres).
+  AREA             | Una linea de texto     | SI          | Debe coincidir EXACTO con INV_Bodegas.AREA / INV_Acceso.AREA.
+  PREFIJO          | Una linea de texto     | SI          | Prefijo usado para calcular el correlativo (ej. BG, MT).
+  CORRELATIVO      | Numero (0 decimales)   | SI          | Secuencial por prefijo (1, 2, 3...).
+  ESTADO           | Opcion (Choice)        | SI          | Seleccion unica. Opciones exactas abajo.
+  FECHA_INICIO     | Fecha y hora           | SI          | Fecha de creacion/inicio.
+  CREADO_POR       | Persona o grupo        | Opcional    | Usuario creador (seleccion unica, solo personas).
+
+OPCIONES EXACTAS PARA COLUMNA "ESTADO" (Choice):
+  - ABIERTO   (Solo los proyectos ABIERTO se muestran en la app)
+  - CERRADO
+
+
+--------------------------------------------------------------------------------
+[08] LISTA: SALIDAS
+--------------------------------------------------------------------------------
+Proposito: Registra todas las salidas solicitadas, confirmaciones de entrega,
+           devoluciones parciales/totales, traslados a general, bajas y ajustes
+           negativos de conteo fisico.
+Quien la llena: 100% automatica desde la app (dejar vacia al iniciar, o si migras
+                historial viejo, asegurarte que BODEGA tenga el codigo corto).
+Columna Title: CAMBIAR A OPCIONAL (la app no escribe en Title).
+
+COLUMNAS:
+  Nombre columna   | Tipo SharePoint        | Obligatorio | Logica / Reglas
+  -----------------|------------------------|-------------|---------------------
+  CODIGO           | Una linea de texto     | SI          | Codigo del producto.
+  DESCRIPCION      | Una linea de texto     | SI          | Descripcion del producto.
+  CATEGORIA        | Una linea de texto     | Opcional    | Categoria del producto.
+  SALIDA           | Numero (2 decimales)   | SI          | Cantidad solicitada/retirada originalmente.
+  UNIDAD MEDIDA    | Una linea de texto     | Opcional    | OJO AL ESPACIO EXACTO.
+  AREA USO         | Una linea de texto     | Opcional    | OJO AL ESPACIO EXACTO. Area donde se uso el material.
+  AREA_SOLICITA    | Una linea de texto     | Opcional    | Area del usuario que realizo la solicitud.
+  BODEGA           | Una linea de texto     | SI          | Codigo corto de bodega (ej. BG).
+  NO_SALIDA        | Una linea de texto     | SI          | Folio (SAL-..., TRA-..., BAJA-..., CNT-...).
+  FECHA            | Fecha y hora           | SI          | Fecha y hora de la solicitud.
+  RESPONSABLE      | Una linea de texto     | SI          | Nombre completo de quien registro la salida.
+  CORREO_SOLICITA  | Una linea de texto     | SI          | Correo en minusculas del solicitante.
+  TIPODATA         | Una linea de texto     | SI          | Valores usados por la app: "SALIDA" o "AJUSTE".
+  EPP              | Una linea de texto     | Opcional    | Persona(s) separadas por coma cuando es EPP.
+  PROYECTO_CODIGO  | Una linea de texto     | Opcional    | Codigo del proyecto (si aplica).
+  PROYECTO_NOMBRE  | Una linea de texto     | Opcional    | Nombre del proyecto (si aplica).
+  CONFIRMA         | Si/No                  | SI          | "Si" si requiere pasar por pantalla Confirmar Entrega.
+  ESTADO           | Opcion (Choice)        | SI          | Seleccion unica. Ver opciones exactas abajo.
+  ENTREGADO        | Fecha y hora           | Opcional    | Fecha/hora en que bodega confirmo entrega.
+  CANT_ENTREGADA   | Numero (2 decimales)   | Opcional    | Cantidad efectivamente entregada.
+  CANT_DEVUELTA    | Numero (2 decimales)   | Opcional    | Cantidad devuelta a bodega (SALIDA - CANT_ENTREGADA).
+  MOTIVO_AJUSTE    | Varias lineas de texto | Opcional    | Motivo de devolucion, baja, traslado o ajuste.
+  AJUSTADO_POR     | Persona o grupo        | Opcional    | Persona que confirmo o ajusto (seleccion unica).
+  FECHA_AJUSTE     | Fecha y hora           | Opcional    | Fecha/hora del ajuste o confirmacion.
+  ProcesadoBodega  | Si/No                  | Opcional    | Control interno de ruta BG (!nfRutaBG).
+
+OPCIONES EXACTAS PARA COLUMNA "ESTADO" (Choice):
+  - PENDIENTE
+  - ENTREGADO
+  - DEVUELTO PARCIAL
+  - DEVUELTO
+  - ANULADO
+
+
+--------------------------------------------------------------------------------
+[09] LISTA: INGRESOS
+--------------------------------------------------------------------------------
+Proposito: Registra compras, devoluciones internas desde Confirmar Entrega,
+           traslados de sobrantes de proyecto, ajustes positivos de conteo y
+           reactivaciones de bajas.
+Quien la llena: 100% automatica desde la app.
+Columna Title: CAMBIAR A OPCIONAL (la app no escribe en Title).
+
+COLUMNAS:
+  Nombre columna   | Tipo SharePoint        | Obligatorio | Logica / Reglas
+  -----------------|------------------------|-------------|---------------------
+  CODIGO           | Una linea de texto     | SI          | Codigo del producto.
+  FECHA            | Fecha y hora           | SI          | Fecha y hora del ingreso.
+  DESCRIPCION      | Una linea de texto     | SI          | Descripcion del producto.
+  CATEGORIA        | Una linea de texto     | Opcional    | Categoria del producto.
+  CANTIDAD         | Numero (2 decimales)   | SI          | Cantidad ingresada.
+  UNIDAD MEDIDA    | Una linea de texto     | Opcional    | OJO AL ESPACIO EXACTO.
+  BODEGA           | Una linea de texto     | SI          | Codigo corto de bodega (ej. BG).
+  COSTOUNITARIO    | Numero (2 decimales)   | Opcional    | Costo unitario en Quetzales.
+  COSTOTOTAL       | Numero (2 decimales)   | Opcional    | CANTIDAD * COSTOUNITARIO.
+  FACTURA          | Una linea de texto     | Opcional    | No. de factura o referencia (DEV-..., SOBRANTE ..., folio).
+  PROVEEDOR        | Una linea de texto     | Opcional    | Nombre del proveedor o tipo de movimiento interno.
+  NIT_PROVEEDOR    | Una linea de texto     | Opcional    | NIT del proveedor.
+  RESPONSABLE      | Una linea de texto     | SI          | Nombre completo de quien registro el ingreso.
+  TIPODATA         | Una linea de texto     | SI          | Valor fijo usado por la app: "INGRESO".
+  TIPO_INGRESO     | Opcion (Choice)        | SI          | Seleccion unica. Ver opciones exactas abajo.
+  ID_ORIGEN        | Numero (0 decimales)   | Opcional    | ID del item de SALIDAS cuando es una devolucion.
+  PROYECTO_CODIGO  | Una linea de texto     | Opcional    | Codigo del proyecto (si aplica).
+  PROYECTO_NOMBRE  | Una linea de texto     | Opcional    | Nombre del proyecto (si aplica).
+  LOTE             | Una linea de texto     | Opcional    | Numero de lote.
+  VENCE            | Fecha y hora (Fecha)   | Opcional    | Fecha de vencimiento.
+
+OPCIONES EXACTAS PARA COLUMNA "TIPO_INGRESO" (Choice):
+  - COMPRA
+  - DEVOLUCION
+  - AJUSTE CONTEO
+  - TRASLADO
+
+
+--------------------------------------------------------------------------------
+[10] LISTA: INV_Conteos
+--------------------------------------------------------------------------------
+Proposito: Almacena borradores y envios de conteo fisico para autorizacion del
+           gerente de bodega.
+Quien la llena: 100% automatica desde la pantalla "Conteo fisico".
+Columna Title: OBLIGATORIA (guarda FOLIO-CODIGO).
+
+COLUMNAS:
+  Nombre columna   | Tipo SharePoint        | Obligatorio | Logica / Reglas
+  -----------------|------------------------|-------------|---------------------
+  Title            | Una linea de texto     | SI          | Formato: FOLIO-CODIGO.
+  FOLIO            | Una linea de texto     | SI          | Folio unico del conteo (CNT-yyyymmddhhmmss).
+  CLAVE            | Una linea de texto     | SI          | Llave de INV_Existencias.Title (CODIGO|BODEGA).
+  FECHA_CONTEO     | Fecha y hora           | SI          | Fecha y hora del conteo.
+  BODEGA           | Una linea de texto     | SI          | Codigo corto de bodega.
+  CODIGO           | Una linea de texto     | SI          | Codigo del producto.
+  DESCRIPCION      | Una linea de texto     | SI          | Descripcion del producto.
+  CATEGORIA        | Una linea de texto     | Opcional    | Categoria del producto.
+  UNIDAD           | Una linea de texto     | Opcional    | Unidad de medida.
+  EXIST_SISTEMA    | Numero (2 decimales)   | SI          | Existencia registrada antes del conteo.
+  EXIST_FISICA     | Numero (2 decimales)   | SI          | Cantidad fisica contada.
+  DIFERENCIA       | Numero (2 decimales)   | SI          | EXIST_FISICA - EXIST_SISTEMA.
+  ESTADO           | Opcion (Choice)        | SI          | Seleccion unica. Ver opciones exactas abajo.
+  CONTADO_POR      | Persona o grupo        | Opcional    | Usuario que conto (seleccion unica, solo personas).
+  CORREO_AUTORIZA  | Una linea de texto     | SI          | Correo en minusculas del gerente (tomado de INV_Bodegas).
+  COMENTARIO       | Varias lineas de texto | Opcional    | Comentario general del conteo.
+  APLICADO         | Si/No                  | SI          | "No" al guardar/enviar; "Si" al autorizarse.
+  AUTORIZADO_POR   | Una linea de texto     | Opcional    | OJO: Es TEXTO (Nombre del gerente), NO columna Persona.
+  FECHA_AUTORIZA   | Fecha y hora           | Opcional    | Fecha y hora de autorizacion o rechazo.
+
+OPCIONES EXACTAS PARA COLUMNA "ESTADO" (Choice):
+  - BORRADOR
+  - ENVIADO
+  - AUTORIZADO
+  - RECHAZADO
+
+
+--------------------------------------------------------------------------------
+[11] LISTA: INV_Bajas
+--------------------------------------------------------------------------------
+Proposito: Historial de articulos retirados por dano o perdida, con opcion de
+           reactivacion exclusiva para ADMIN.
+Quien la llena: 100% automatica desde el boton "Dar de baja" en Catalogo.
+Columna Title: OBLIGATORIA (guarda folio BAJA-yyyymmddhhmmss).
+
+COLUMNAS:
+  Nombre columna   | Tipo SharePoint        | Obligatorio | Logica / Reglas
+  -----------------|------------------------|-------------|---------------------
+  Title            | Una linea de texto     | SI          | Folio de baja (BAJA-yyyymmddhhmmss).
+  CODIGO           | Una linea de texto     | SI          | Codigo del producto.
+  DESCRIPCION      | Una linea de texto     | SI          | Descripcion del producto.
+  BODEGA           | Una linea de texto     | SI          | Codigo corto de bodega.
+  CANTIDAD         | Numero (2 decimales)   | SI          | Cantidad dada de baja.
+  UNIDAD           | Una linea de texto     | Opcional    | Unidad de medida.
+  MOTIVO           | Varias lineas de texto | SI          | Razon obligatoria de la baja.
+  FECHA_BAJA       | Fecha y hora           | SI          | Fecha y hora de la baja.
+  REGISTRO_POR     | Persona o grupo        | Opcional    | Seleccion unica, solo personas. (Nota: en btnConfirmarBaja la linea que lo llena esta comentada con ///; dejar opcional o descomentarla en la app).
+  REACTIVADO       | Si/No                  | SI          | "No" al dar de baja; pasa a "Si" si se reactiva.
+
+
+================================================================================
+3. PROCEDIMIENTO DE PUESTA EN MARCHA (SI YA TIENES DATOS EN "PRODUCTOS")
+================================================================================
+
+Tu pantalla principal (cntVMenu) incluye 3 botones temporales de utileria.
+Si cargaste productos iniciales en la lista PRODUCTOS, ejecutas estos pasos
+UNA SOLA VEZ en este orden exacto (ingresando como usuario ADMIN):
+
+  1) Presionar "Button2" (Migrar existencias):
+     Recorre PRODUCTOS y crea automaticamente cada registro en INV_Existencias
+     con su llave Title = CODIGO|BODEGA, existencia, minimo, estante y ultimo
+     costo (si existen datos previos en INGRESOS).
+
+  2) Presionar "btnRepararBodegas":
+     Normaliza nombres viejos ("BODEGA GENERAL", "GENERAL", vacios) al codigo
+     corto "BG", reconstruye llaves Title en INV_Existencias y rellena bodegas
+     vacias en historiales antiguos de SALIDAS e INGRESOS.
+
+  3) Presionar "btnCorregirEPP" (opcional, solo si aplican tus codigos EPP):
+     Marca REQUIERE_PERSONA / REQ_PERSONA = true a los productos de categoria
+     "EQUIPO DE SEGURIDAD INDUSTRIAL" excepto los codigos excluidos en la formula.
+
+  4) Una vez verificados los datos en SharePoint, puedes ocultar (Visible = false)
+     o eliminar esos 3 botones de utileria para que los usuarios no los presionen
+     por accidente.
+
+
+================================================================================
+4. VERIFICACION DE LISTAS FIJAS EN APP.FORMULAS Y CONECTORES
+================================================================================
+
+A) Valores fijos en App.Formulas que deben coincidir con tus datos:
+   - nfCatEPP           = "EQUIPO DE SEGURIDAD INDUSTRIAL"
+   - nfAreasUso         = CROP, MANTENIMIENTO, COCINA, TOMATE, CHILES,
+                          CUCURBITACEAS, SPA, CONSERJERIA, SITE OPERATION,
+                          ADMINISTRACION
+   - nfAreasSolicitante = ADMINISTRACION, COCINA, CONSERJERIA, CROP,
+                          MANTENIMIENTO, NURSERY, SITE, SOLUCIONES DIGITALES
+   - Si agregas una nueva area de bodega o solicitante en tu empresa, actualiza
+     esas tablas en App.Formulas para que aparezcan en los desplegables.
+
+B) Conectores y flujos requeridos en Power Apps:
+   - Conector SharePoint: conectado a las 11 listas descritas arriba.
+   - Conector Office365Outlook: requerido para alertas de stock bajo minimo,
+     notificaciones de conteo fisico y envio de reportes consolidados.
+   - Flujo Power Automate "INV_ExportarExcel": recibe 3 parametros de texto
+     (JSON de datos, encabezados separados por ";", nombre de archivo) y retorna
+     la propiedad de salida "linkdescarga" con la URL del archivo Excel generado.
+================================================================================
