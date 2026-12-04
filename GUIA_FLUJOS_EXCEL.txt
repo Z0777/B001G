@@ -1,0 +1,727 @@
+================================================================================
+GUIA COMPLETA - FLUJOS DE POWER AUTOMATE PARA DESCARGAR EXCEL
+Sistema de Inventario de Bodegas · Sitio SharePoint: Proyectos-usuarios
+Fecha: 04/12/2026
+================================================================================
+
+QUE SE CONSTRUYE
+  FLUJO 1  INV_ExportarExcel          lo llama la app; genera el Excel y
+                                      devuelve el enlace de descarga directa.
+  FLUJO 2  INV_LimpiarExportaciones   programado; borra cada noche los Excel
+                                      de mas de 2 dias.
+  SCRIPT   EscribirTabla              Office Script que escribe los datos en
+                                      el libro.
+  APP      4 botones que usan el flujo 1 (Catalogo, Consolidado, Detalle,
+           Enviar por correo).
+  El envio por correo NO necesita otro flujo: lo hace la app con Outlook.
+
+INDICE
+  PARTE 0  - Como funciona (diagrama)
+  PARTE 1  - Requisitos
+  PARTE 2  - Carpetas y plantilla en SharePoint
+  PARTE 3  - Office Script "EscribirTabla"
+  PARTE 4  - FLUJO 1: INV_ExportarExcel, paso a paso
+  PARTE 5  - Probar el flujo 1 sin la app
+  PARTE 6  - Permisos: usuarios de solo ejecucion y carpeta
+  PARTE 7  - Conectar el flujo a la app (formulas completas de los 4 botones)
+  PARTE 8  - FLUJO 2: INV_LimpiarExportaciones
+  PARTE 9  - Pruebas por rol
+  PARTE 10 - Problemas y soluciones
+  PARTE 11 - Mantenimiento (cambios futuros)
+
+
+################################################################################
+PARTE 0 - COMO FUNCIONA
+################################################################################
+
+  [Usuario presiona "Descargar Excel"]
+        │  la app arma los datos YA FILTRADOS en JSON
+        ▼
+  INV_ExportarExcel.Run(datos; columnas; nombre)
+        │
+        ├─ 1. Lee la plantilla vacia (Plantilla_Export.xlsx)
+        ├─ 2. Crea un archivo nuevo en /Inventario/Exportaciones
+        │       Catalogo_BG_20261204_103512.xlsx
+        ├─ 3. Ejecuta el script EscribirTabla: escribe encabezados y filas,
+        │       arma una tabla con formato
+        └─ 4. Responde a la app con el enlace de DESCARGA:
+                https://.../_layouts/15/download.aspx?SourceUrl=...
+        ▼
+  La app hace Download(enlace)
+        ▼
+  El navegador guarda el archivo en la carpeta Descargas de la PC.
+  (No se abre SharePoint ni Excel en linea.)
+
+  Tiempo normal: 5 a 20 segundos.
+
+  QUE ARCHIVO RECIBE CADA ROL (lo decide la app, no el flujo):
+   - Catalogo (todos los que tienen permiso "xls"): lo que esta filtrado en
+     pantalla, solo de las bodegas que esa persona ve.
+   - Reportes (permiso "rep": admin, encargados, gerente): consolidado o
+     detalle solo de las bodegas que esa persona administra.
+  El flujo es uno solo y sirve para todos: recibe los datos ya filtrados.
+
+
+################################################################################
+PARTE 1 - REQUISITOS
+################################################################################
+
+  [ ] Su cuenta (dueño del flujo) tiene Power Automate y Excel en la web
+      (licencia Microsoft 365 normal). Los conectores que se usan son
+      ESTANDAR: SharePoint, Excel Online (Empresa), Power Apps. No requiere
+      Premium.
+  [ ] Office Scripts habilitado en la organizacion. Prueba: abra cualquier
+      Excel en la web; si aparece la pestaña "Automatizar", esta habilitado.
+      Si no aparece, el administrador de Microsoft 365 lo activa en:
+      Centro de administracion > Configuracion > Configuracion de la
+      organizacion > Office Scripts.
+  [ ] Usted tiene permiso de EDICION en la biblioteca Documentos del sitio
+      Proyectos-usuarios (el flujo crea archivos con su conexion).
+  [ ] Anote la direccion exacta del sitio, como sale en el navegador:
+         https://TUEMPRESA.sharepoint.com/sites/Proyectos-usuarios
+      (si el sitio se llama distinto en la direccion, ej. ProyectosUsuarios,
+       use ese texto en todo este documento).
+
+
+################################################################################
+PARTE 2 - CARPETAS Y PLANTILLA EN SHAREPOINT
+################################################################################
+
+2.1 CARPETAS
+  Sitio Proyectos-usuarios > Documentos (Documentos compartidos):
+     Inventario
+       ├─ Plantilla_Export.xlsx
+       ├─ Scripts
+       │    └─ EscribirTabla.osts
+       └─ Exportaciones          (aqui caen los Excel generados)
+
+  Como crearlas: Documentos > + Nuevo > Carpeta > "Inventario". Dentro de
+  Inventario, cree "Scripts" y "Exportaciones".
+
+2.2 PLANTILLA
+  1. Dentro de Inventario: + Nuevo > Libro de Excel.
+  2. Renombre la hoja "Hoja1" a:  Datos
+  3. No escriba nada mas. Cierre.
+  4. Renombre el archivo a:  Plantilla_Export.xlsx
+  (Si quiere el logo o un titulo, NO lo ponga: el script borra la hoja y
+   escribe desde la celda A1.)
+
+
+################################################################################
+PARTE 3 - OFFICE SCRIPT "EscribirTabla"
+################################################################################
+
+3.1 CREARLO
+  1. Abra Plantilla_Export.xlsx en Excel en la web.
+  2. Pestaña Automatizar > Nuevo script.
+  3. Borre todo lo que trae el editor y pegue el codigo de 3.2.
+  4. Arriba, en el nombre del script, escriba:  EscribirTabla
+  5. Guardar script.
+
+3.2 CODIGO (copiar completo)
+--------------------------------------------------------------------------------
+function main(workbook: ExcelScript.Workbook, datos: string, columnas: string) {
+  // datos:    texto JSON con una lista de registros  [{...}, {...}]
+  // columnas: nombres de columna en orden, separados por ;
+  const filas: Record<string, string | number | boolean>[] = JSON.parse(datos);
+  const cols: string[] = columnas.split(";");
+
+  let hoja = workbook.getWorksheet("Datos");
+  if (!hoja) {
+    hoja = workbook.addWorksheet("Datos");
+  }
+  hoja.getRange().clear();
+
+  // encabezados + filas en el orden de "columnas"
+  const valores: (string | number | boolean)[][] = [cols];
+  for (const f of filas) {
+    const linea: (string | number | boolean)[] = [];
+    for (const c of cols) {
+      const v = f[c];
+      linea.push(v === null || v === undefined ? "" : v);
+    }
+    valores.push(linea);
+  }
+
+  const rango = hoja.getRangeByIndexes(0, 0, valores.length, cols.length);
+  rango.setValues(valores);
+
+  if (filas.length > 0) {
+    const tabla = hoja.addTable(rango, true);
+    tabla.setName("tblDatos");
+    tabla.setPredefinedTableStyle("TableStyleMedium2");
+  } else {
+    hoja.getRange("A2").setValue("Sin datos con los filtros elegidos");
+  }
+
+  hoja.getFreezePanes().freezeRows(1);
+  hoja.getRange().getFormat().autofitColumns();
+}
+--------------------------------------------------------------------------------
+
+3.3 GUARDARLO EN SHAREPOINT (para que nada quede en OneDrive)
+  Excel guarda los scripts por defecto en su OneDrive (Mis archivos >
+  Documentos > Office Scripts > EscribirTabla.osts).
+  Opcion A (si su editor tiene "Guardar como"): en el editor del script >
+     (...) > Guardar como > Proyectos-usuarios > Documentos > Inventario >
+     Scripts.
+  Opcion B: en OneDrive > Mis archivos > Documentos > Office Scripts,
+     descargue EscribirTabla.osts y subalo a Inventario/Scripts del sitio.
+     Despues puede borrarlo de OneDrive.
+
+3.4 QUE HACE CON LOS DATOS
+  - Usa el ORDEN de "columnas"; si un registro no trae una columna, la deja
+    vacia (no falla).
+  - Numeros quedan como numeros (se pueden sumar en Excel), textos como texto.
+  - Las fechas llegan como texto dd/mm/aaaa (asi las manda la app).
+
+
+################################################################################
+PARTE 4 - FLUJO 1: INV_ExportarExcel (paso a paso)
+################################################################################
+
+Crear: make.powerautomate.com > + Crear > Flujo de nube instantaneo >
+nombre "INV_ExportarExcel" > desencadenador "Cuando Power Apps llama a un
+flujo (V2)" > Crear.
+
+Consejo: a cada accion, renombrela (... > Cambiar nombre) EXACTAMENTE como se
+indica; las expresiones usan esos nombres.
+
+PASO 1 - Desencadenador: "Cuando Power Apps llama a un flujo (V2)"
+------------------------------------------------------------------
+  + Agregar una entrada > Texto, tres veces, EN ESTE ORDEN:
+     1. datos      (descripcion: JSON con las filas)
+     2. columnas   (descripcion: encabezados separados por ;)
+     3. nombre     (descripcion: nombre base del archivo)
+  El orden importa: la app llama Run(datos; columnas; nombre).
+
+PASO 2 - "Inicializar variable"          nombre de la accion: Sitio
+------------------------------------------------------------------
+  Nombre : SitioURL
+  Tipo   : Cadena (String)
+  Valor  : https://TUEMPRESA.sharepoint.com/sites/Proyectos-usuarios
+           (la direccion real del sitio, SIN / al final)
+
+PASO 3 - SharePoint > "Obtener contenido de archivo mediante la ruta de acceso"
+------------------------------------------------------------------
+  Nombre de la accion : Obtener plantilla
+  Direccion del sitio : Proyectos-usuarios (elijalo de la lista)
+  Ruta de acceso      : use el icono de carpeta y elija
+                        Documentos > Inventario > Plantilla_Export.xlsx
+                        (queda algo como /Shared Documents/Inventario/Plantilla_Export.xlsx)
+  Inferir tipo de contenido : Si
+
+PASO 4 - "Redactar" (Compose)            nombre de la accion: NombreArchivo
+------------------------------------------------------------------
+  Entradas (expresion, pestaña fx):
+     concat(
+       replace(replace(triggerBody()?['text_2'], '/', '-'), ':', '-'),
+       '_',
+       formatDateTime(convertFromUtc(utcNow(), 'Central America Standard Time'), 'yyyyMMdd_HHmmss'),
+       '.xlsx'
+     )
+  - text_2 es el nombre interno de la tercera entrada ("nombre"). Para
+    confirmarlo: en cualquier caja escriba / o abra contenido dinamico,
+    elija "nombre" y vea en "Ver codigo" que dice triggerBody()?['text_2'].
+    Si sale otro (text_3), use ese.
+  - La fecha y hora evitan que dos personas sobrescriban el mismo archivo.
+
+PASO 5 - SharePoint > "Crear archivo"    nombre de la accion: Crear archivo
+------------------------------------------------------------------
+  Direccion del sitio   : Proyectos-usuarios
+  Ruta de carpeta       : icono de carpeta > Documentos > Inventario > Exportaciones
+                          (queda /Shared Documents/Inventario/Exportaciones)
+  Nombre de archivo     : Salidas de NombreArchivo (contenido dinamico)
+  Contenido del archivo : Contenido del archivo (de "Obtener plantilla")
+
+PASO 6 - "Retraso" (Delay)               nombre de la accion: Esperar
+------------------------------------------------------------------
+  Recuento : 3
+  Unidad   : Segundo
+  (SharePoint tarda unos segundos en dejar disponible el archivo recien
+   creado para Excel; sin esto, a veces el paso 7 falla con "archivo no
+   encontrado" o "bloqueado".)
+
+PASO 7 - Excel Online (Empresa) > "Ejecutar script desde una biblioteca de SharePoint"
+------------------------------------------------------------------
+  Nombre de la accion       : Ejecutar script
+  Ubicacion del libro       : Proyectos-usuarios
+  Biblioteca del libro      : Documentos
+  Libro                     : Identificador / Id  (contenido dinamico de "Crear archivo")
+  Ubicacion del script      : Proyectos-usuarios
+  Biblioteca del script     : Documentos
+  Script                    : icono de carpeta > Inventario > Scripts > EscribirTabla.osts
+  (al elegir el script aparecen sus dos parametros)
+  datos                     : datos     (contenido dinamico del paso 1)
+  columnas                  : columnas  (contenido dinamico del paso 1)
+
+  Si el campo "Libro" no acepta el Id: cambie a "Ruta de acceso" (Path) de
+  "Crear archivo".
+  Si dejo el script en OneDrive: use la accion "Ejecutar script" (sin "desde
+  una biblioteca"), Ubicacion = SharePoint Proyectos-usuarios, Biblioteca =
+  Documentos, Archivo = Id de Crear archivo, Script = EscribirTabla.
+
+  Configuracion de esta accion (... > Configuracion):
+     Directiva de reintento : Exponencial, Recuento 3, Intervalo PT10S
+     Tiempo de espera       : PT2M
+
+PASO 8 - "Responder a una aplicacion o flujo de PowerApps"
+------------------------------------------------------------------
+  Nombre de la accion : Responder OK
+  + Agregar una salida > Texto
+     Titulo : linkdescarga
+     Valor  (expresion):
+        concat(
+          variables('SitioURL'),
+          '/_layouts/15/download.aspx?SourceUrl=',
+          encodeUriComponent(
+            concat(uriPath(variables('SitioURL')), outputs('Crear_archivo')?['body/Path'])
+          )
+        )
+
+  Que hace: uriPath(SitioURL) da "/sites/Proyectos-usuarios"; Path de "Crear
+  archivo" da "/Shared Documents/Inventario/Exportaciones/<archivo>.xlsx".
+  download.aspx entrega el archivo COMO DESCARGA.
+  Si renombro la accion del paso 5 distinto, cambie 'Crear_archivo' por su
+  nombre con guiones bajos en lugar de espacios.
+
+PASO 9 (recomendado) - Respuesta cuando algo falla
+------------------------------------------------------------------
+  Debajo de "Ejecutar script", en paralelo a "Responder OK": + > Agregar una
+  rama paralela > "Responder a una aplicacion o flujo de PowerApps".
+  Nombre de la accion : Responder error
+  Salida de texto     : linkdescarga   Valor:  (dejar vacio)
+  En "Responder error" > ... > Configurar ejecucion despues de > marque
+  "ha fallado" y "ha agotado el tiempo de espera" (desmarque "es correcto").
+  Asi la app recibe un enlace vacio y muestra "No se pudo generar el
+  archivo" en lugar de quedarse esperando.
+
+GUARDAR. El flujo completo queda:
+  Power Apps (V2) → Sitio → Obtener plantilla → NombreArchivo → Crear archivo
+  → Esperar → Ejecutar script → Responder OK
+                              └→ Responder error (solo si falla)
+
+LIMITES A TENER EN CUENTA
+  - Un Excel de hasta ~5,000 filas por 20 columnas se genera sin problema.
+    (Office Scripts acepta hasta 5 MB de datos por llamada; la app limita a
+     2,000 filas por consulta.)
+  - Cada ejecucion cuenta como una ejecucion de Power Automate del dueño.
+
+
+################################################################################
+PARTE 5 - PROBAR EL FLUJO 1 SIN LA APP
+################################################################################
+
+  1. En el flujo: Probar > Manualmente > Probar.
+  2. Llene:
+       datos    : [{"Código":"COMB01","Descripción":"Aceite castrol","Existencia":6},{"Código":"FONT45","Descripción":"Codo PVC 3 pulg","Existencia":14}]
+       columnas : Código;Descripción;Existencia
+       nombre   : Prueba
+  3. Ejecutar flujo. Todos los pasos deben quedar en verde.
+  4. Revise:
+     - En Exportaciones aparece Prueba_AAAAMMDD_HHMMSS.xlsx con una tabla de
+       2 filas y encabezados Código, Descripción, Existencia.
+     - Abra el paso "Responder OK", copie el valor de linkdescarga y peguelo
+       en el navegador: el archivo debe DESCARGARSE (no abrirse en linea).
+
+
+################################################################################
+PARTE 6 - PERMISOS (para que funcione a TODOS, no solo a usted)
+################################################################################
+
+6.1 USUARIOS DE SOLO EJECUCION (el flujo usa SU conexion)
+  make.powerautomate.com > Mis flujos > INV_ExportarExcel > Detalles >
+  "Usuarios de solo ejecucion" > Editar:
+     - Agregue a los usuarios de la app o, mejor, un grupo (ej. "Usuarios
+       Inventario").
+     - En "Conexiones usadas": para SharePoint y para Excel Online (Empresa)
+       elija "Usar esta conexion (su cuenta)", NO "Proporcionada por el
+       usuario de solo ejecucion".
+     - Guardar.
+
+6.2 LECTURA EN LA CARPETA Exportaciones (para que el enlace descargue)
+  Proyectos-usuarios > Documentos > Inventario > Exportaciones > (...) >
+  Administrar acceso > Avanzado (Configuracion avanzada) >
+     Dejar de heredar permisos >
+     Conceder permisos > grupo "Usuarios Inventario" > Lectura >
+     sin enviar correo.
+  - La carpeta Scripts y la plantilla NO necesitan permiso para los usuarios.
+  - Usted (dueño del flujo) debe tener Editar en Inventario.
+
+6.3 GRUPO RECOMENDADO
+  Cree un grupo de Microsoft 365 o de seguridad "Usuarios Inventario" con
+  todas las personas de INV_Acceso. Al dar de alta a alguien nuevo en la app,
+  agreguelo tambien al grupo; con eso ya puede descargar.
+
+6.4 LA APP
+  Comparta la app con el mismo grupo (Compartir > grupo > Usuario). Power
+  Apps avisa que la app usa el flujo; acepte.
+
+
+################################################################################
+PARTE 7 - CONECTAR EL FLUJO A LA APP
+################################################################################
+
+7.1 AGREGAR EL FLUJO
+  Power Apps Studio > icono de Power Automate (barra izquierda) > Agregar flujo
+  > INV_ExportarExcel.
+  Si existe el flujo viejo INV_DescargarInventario: (...) > Quitar de la app.
+
+7.2 App.OnStart
+  Quite el comentario de la linea de varLinkExcel; debe quedar:
+     Set(varLinkExcel;   "");;
+  (junto a Set(varDescargando; false);;). Luego: App > Ejecutar OnStart.
+
+7.3 LOS 4 BOTONES (formulas completas)
+  Cambio respecto a la version anterior: cada boton vacia varLinkExcel antes de
+  llamar al flujo y usa IfError; asi, si el flujo falla, NUNCA descarga un
+  archivo viejo.
+
+--------------------------------------------------------------------------------
+CONTROL   : btnDescargarExcel
+TIPO      : Classic/Button
+UBICACION : cntVCatalogo > cntFiltrosCat > cntCatTipos
+PROPIEDAD Text:
+=If(varDescargando; "Generando..."; "Descargar Excel")
+PROPIEDAD Visible:
+=nfPuedeExcel
+PROPIEDAD DisplayMode:
+=If(Or(varDescargando; IsEmpty(galCatalogo.AllItems)); DisplayMode.Disabled; DisplayMode.Edit)
+PROPIEDAD OnSelect:
+--------------------------------------------------------------------------------
+=Set(varDescargando; true);;
+Set(varLinkExcel; "");;
+Notify("Generando el Excel, espere unos segundos..."; NotificationType.Information);;
+Set(
+    varLinkExcel;
+    IfError(
+    INV_ExportarExcel.Run(
+        JSON(
+            ForAll(
+                galCatalogo.AllItems As r;
+                {
+                    'Código':             r.Codigo;
+                    Existencia:           r.Existencia;
+                    'Descripción':        r.Descripcion;
+                    Bodega:               r.BodegaNom;
+                    'Requiere EPP':       If(r.ReqPersona; "SI"; "NO");
+                    Unidad:               r.Unidad;
+                    'Fecha vencimiento':  r.VenceTxt;
+                    Lote:                 r.Lote;
+                    'Ingrediente activo': r.Ingrediente;
+                    'Categoría':          r.Categoria;
+                    Proyecto:             r.Proyecto;
+                    'Mínimo':             r.Minimo;
+                    'Costo unitario':     r.Costo;
+                    'Valor':              r.Existencia * r.Costo;
+                    Estado:               If(r.Habilitado; "HABILITADO"; "DESHABILITADO")
+                }
+            );
+            JSONFormat.IgnoreBinaryData
+        );
+        "Código;Existencia;Descripción;Bodega;Requiere EPP;Unidad;Fecha vencimiento;Lote;Ingrediente activo;Categoría;Proyecto;Mínimo;Costo unitario;Valor;Estado";
+        "Catalogo_" & varBodCat & "_" & Text(Now(); "yyyymmdd_hhmm")
+    ).linkdescarga;
+    ""
+    )
+);;
+If(
+    IsBlank(varLinkExcel);
+    Notify("No se pudo generar el archivo. Intente de nuevo."; NotificationType.Error);
+    Download(varLinkExcel)
+);;
+Set(varDescargando; false)
+--------------------------------------------------------------------------------
+
+--------------------------------------------------------------------------------
+CONTROL   : btnDescargarConsol
+TIPO      : Classic/Button
+UBICACION : cntVReportes > cntRepFiltros
+PROPIEDAD Text:
+=If(varDescargando; "Generando..."; "Excel consolidado")
+PROPIEDAD DisplayMode:
+=If(Or(varDescargando; IsEmpty(colRepConsol)); DisplayMode.Disabled; DisplayMode.Edit)
+PROPIEDAD OnSelect:
+--------------------------------------------------------------------------------
+=Set(varDescargando; true);;
+Set(varLinkExcel; "");;
+Notify("Generando el Excel, espere unos segundos..."; NotificationType.Information);;
+Set(
+    varLinkExcel;
+    IfError(
+    INV_ExportarExcel.Run(
+        JSON(
+            ForAll(
+                Sort(colRepConsol; Categoria & " " & Descripcion; SortOrder.Ascending) As r;
+                {
+                    'Código':           r.Codigo;
+                    'Categoría':        r.Categoria;
+                    'Descripción':      r.Descripcion;
+                    Ingresos:           r.Ingresos;
+                    Salidas:            r.Salidas;
+                    'Costo unitario':   r.CostoUnit;
+                    'Costo total':      r.CostoTotal;
+                    'Costo ingresos':   r.CostoIngresos;
+                    'Existencia actual': r.Existencia;
+                    'Áreas de uso':     r.AreasUso
+                }
+            );
+            JSONFormat.IgnoreBinaryData
+        );
+        "Código;Categoría;Descripción;Ingresos;Salidas;Costo unitario;Costo total;Costo ingresos;Existencia actual;Áreas de uso";
+        "Consolidado_" & varBodRep & "_" & varAnioRep & "_" & Text(varMesIni; "00") & "-" & Text(varMesFin; "00")
+    ).linkdescarga;
+    ""
+    )
+);;
+If(
+    IsBlank(varLinkExcel);
+    Notify("No se pudo generar el archivo. Intente de nuevo."; NotificationType.Error);
+    Download(varLinkExcel)
+);;
+Set(varDescargando; false)
+--------------------------------------------------------------------------------
+
+--------------------------------------------------------------------------------
+CONTROL   : btnDescargarRep
+TIPO      : Classic/Button
+UBICACION : cntVReportes > cntRepFiltros
+PROPIEDAD Text:
+=If(varDescargando; "Generando..."; "Excel detalle")
+PROPIEDAD DisplayMode:
+=If(Or(varDescargando; IsEmpty(colRep)); DisplayMode.Disabled; DisplayMode.Edit)
+PROPIEDAD OnSelect:
+--------------------------------------------------------------------------------
+=Set(varDescargando; true);;
+Set(varLinkExcel; "");;
+Notify("Generando el Excel, espere unos segundos..."; NotificationType.Information);;
+Set(
+    varLinkExcel;
+    IfError(
+    INV_ExportarExcel.Run(
+        JSON(
+            ForAll(
+                Sort(colRep; Fecha; SortOrder.Ascending) As r;
+                {
+                    'Código':            r.Codigo;
+                    'Categoría':         r.Categoria;
+                    Fecha:               r.FechaTxt;
+                    Mes:                 r.Mes;
+                    'Año':               r.Anio;
+                    'Descripción':       r.Descripcion;
+                    Ingreso:             r.Ingreso;
+                    Salidas:             r.Salida;
+                    Existencia:          r.Existencia;
+                    'Costo unitario':    r.CostoUnit;
+                    'Costo total':       r.CostoTotal;
+                    Proveedor:           r.Proveedor;
+                    'Fecha vencimiento': r.VenceTxt;
+                    Bodega:              Coalesce(LookUp(nfBodegasAll; Title = r.Bodega).NOMBRE; r.Bodega);
+                    'Mínimo':            r.Minimo;
+                    'Requiere EPP':      If(r.ReqPersona; "SI"; "NO");
+                    'Área solicitante':  r.AreaSol;
+                    'Área de uso':       r.AreaUso;
+                    Movimiento:          r.Tipo;
+                    Proyecto:            r.Proyecto;
+                    'Factura / Destino': r.Destino
+                }
+            );
+            JSONFormat.IgnoreBinaryData
+        );
+        "Código;Categoría;Fecha;Mes;Año;Descripción;Ingreso;Salidas;Existencia;Costo unitario;Costo total;Proveedor;Fecha vencimiento;Bodega;Mínimo;Requiere EPP;Área solicitante;Área de uso;Movimiento;Proyecto;Factura / Destino";
+        "Detalle_" & varBodRep & "_" & varAnioRep & "_" & Text(varMesIni; "00") & "-" & Text(varMesFin; "00")
+    ).linkdescarga;
+    ""
+    )
+);;
+If(
+    IsBlank(varLinkExcel);
+    Notify("No se pudo generar el archivo. Intente de nuevo."; NotificationType.Error);
+    Download(varLinkExcel)
+);;
+Set(varDescargando; false)
+--------------------------------------------------------------------------------
+
+--------------------------------------------------------------------------------
+CONTROL   : btnEnviarRep
+TIPO      : Classic/Button
+UBICACION : cntVReportes > cntRepFiltros
+PROPIEDAD Text:
+=If(varDescargando; "Enviando..."; "Enviar consolidado")
+PROPIEDAD DisplayMode:
+=If(Or(varDescargando; IsEmpty(colRepConsol); !("@" in txtRepCorreo.Text)); DisplayMode.Disabled; DisplayMode.Edit)
+PROPIEDAD OnSelect:
+--------------------------------------------------------------------------------
+=Set(varDescargando; true);;
+Set(varLinkExcel; "");;
+Set(
+    varLinkExcel;
+    IfError(
+    INV_ExportarExcel.Run(
+        JSON(
+            ForAll(
+                Sort(colRepConsol; Categoria & " " & Descripcion; SortOrder.Ascending) As r;
+                {
+                    'Código':           r.Codigo;
+                    'Categoría':        r.Categoria;
+                    'Descripción':      r.Descripcion;
+                    Ingresos:           r.Ingresos;
+                    Salidas:            r.Salidas;
+                    'Costo unitario':   r.CostoUnit;
+                    'Costo total':      r.CostoTotal;
+                    'Costo ingresos':   r.CostoIngresos;
+                    'Existencia actual': r.Existencia;
+                    'Áreas de uso':     r.AreasUso
+                }
+            );
+            JSONFormat.IgnoreBinaryData
+        );
+        "Código;Categoría;Descripción;Ingresos;Salidas;Costo unitario;Costo total;Costo ingresos;Existencia actual;Áreas de uso";
+        "Consolidado_" & varBodRep & "_" & varAnioRep & "_" & Text(varMesIni; "00") & "-" & Text(varMesFin; "00")
+    ).linkdescarga;
+    ""
+    )
+);;
+If(
+    IsBlank(varLinkExcel);
+    Notify("No se pudo generar el archivo."; NotificationType.Error);
+
+    Office365Outlook.SendEmailV2(
+        Substitute(Substitute(Trim(txtRepCorreo.Text); ","; ";"); " "; "");
+        "Reporte de inventario  ·  " & lblRepTtl.Text;
+        "<div style='font-family: Arial, sans-serif; font-size: 10pt;'>" &
+        "<p>" & nfUser.Nombre & " le comparte el consolidado de inventario:</p>" &
+        "<p><b>" & lblRepTtl.Text & "</b></p>" &
+        "<ul>" &
+            "<li>Comprado en el periodo: Q " & Text(Sum(Filter(colRep; Tipo = "COMPRA"); CostoTotal); "#,##0.00") & "</li>" &
+            "<li>Costo de lo que salio: Q " & Text(Sum(Filter(colRep; Mov = "SAL"); CostoTotal); "#,##0.00") & "</li>" &
+            "<li>Codigos con movimiento: " & CountRows(colRepConsol) & "</li>" &
+        "</ul>" &
+        "<p><a href='" & varLinkExcel & "'>Descargar el Excel</a></p>" &
+        "<p style='color:#888'>El enlace funciona para personas con acceso al sitio Proyectos-usuarios.</p>" &
+        "</div>";
+        {IsHtml: true}
+    );;
+    Notify("Reporte enviado."; NotificationType.Success)
+);;
+Set(varDescargando; false)
+--------------------------------------------------------------------------------
+
+7.4 REGLA PARA FUTURAS DESCARGAS
+  Para agregar otro Excel en cualquier pantalla, copie btnDescargarConsol y
+  cambie SOLO tres cosas:
+    1) la tabla dentro de JSON(ForAll(...)) con los campos que quiera,
+    2) el texto de columnas (mismos nombres, mismo orden, separados por ;),
+    3) el nombre base del archivo.
+  El flujo no se toca.
+
+
+################################################################################
+PARTE 8 - FLUJO 2: INV_LimpiarExportaciones (cada noche)
+################################################################################
+
+Para que la carpeta no se llene ni queden reportes con costos guardados.
+
+Crear: + Crear > Flujo de nube programado > nombre "INV_LimpiarExportaciones"
+> Repetir cada 1 Dia > Crear.
+
+PASO 1 - Periodicidad
+  Intervalo        : 1
+  Frecuencia       : Dia
+  Zona horaria     : (UTC-06:00) America Central
+  A estas horas    : 23
+  En estos minutos : 10
+
+PASO 2 - SharePoint > "Obtener archivos (solo propiedades)"
+  Nombre de la accion      : Archivos viejos
+  Direccion del sitio      : Proyectos-usuarios
+  Nombre de la biblioteca  : Documentos
+  Limitar entradas a la carpeta : icono de carpeta > Inventario > Exportaciones
+  Incluir elementos anidados    : No
+  Consulta de filtro       :
+     Created lt '@{addDays(utcNow(), -2, 'yyyy-MM-ddTHH:mm:ssZ')}'
+  Recuento superior        : 500
+
+PASO 3 - "Aplicar a cada uno"
+  Seleccionar una salida de los pasos anteriores : value (de "Archivos viejos")
+  Dentro:
+    SharePoint > "Eliminar archivo"
+      Direccion del sitio       : Proyectos-usuarios
+      Identificador de archivo  : Identificador  ({Identifier}) del elemento actual
+
+  Configuracion del "Aplicar a cada uno": Control de simultaneidad = Activado,
+  Grado de paralelismo = 5.
+
+GUARDAR y probar con "Probar > Manualmente": borra los archivos de mas de 2
+dias (la primera vez puede no borrar nada si todos son recientes).
+
+Para conservar los archivos mas tiempo, cambie -2 por -7.
+
+
+################################################################################
+PARTE 9 - PRUEBAS POR ROL
+################################################################################
+
+Haga cada prueba con una persona real de ese rol (o cambiando su fila
+activa en INV_Acceso):
+
+  [ ] OPERATIVO: Catalogo > Bodega General > una categoria > Descargar Excel
+      -> baja a Descargas solo esa categoria de BG. No ve Reportes.
+  [ ] ENCARGADO MANTENIMIENTO: Catalogo de su bodega > Descargar Excel.
+      Reportes > en el combo solo salen sus bodegas > Consultar >
+      Excel consolidado y Excel detalle -> bajan a Descargas.
+  [ ] ENCARGADA BODEGA GENERAL: Reportes > Bodega General > Consultar >
+      Excel detalle.
+  [ ] GERENTE: Reportes > Enviar consolidado a dos correos separados por ; ->
+      llega el correo y el enlace descarga.
+  [ ] Desde celular: el navegador del telefono descarga el archivo.
+  [ ] Al dia siguiente: los archivos de hace mas de 2 dias ya no estan en
+      Exportaciones.
+
+
+################################################################################
+PARTE 10 - PROBLEMAS Y SOLUCIONES
+################################################################################
+
+  SINTOMA                                       CAUSA / SOLUCION
+  --------------------------------------------  -----------------------------------------------
+  Error en la app al presionar el boton y en    El flujo no esta agregado o cambio: quitelo y
+  Studio "INV_ExportarExcel no reconocido"      agreguelo otra vez (Parte 7.1).
+  "No se pudo generar el archivo"               Revise el historial de ejecuciones del flujo
+                                                (28 dias). El paso en rojo dice la causa.
+  Falla "Ejecutar script": archivo no           Aumente el Retraso del paso 6 a 5 segundos.
+  encontrado / bloqueado
+  Falla "Ejecutar script": parametro            El script no se llama EscribirTabla o sus
+  no encontrado                                 parametros no son datos y columnas.
+  Falla "Ejecutar script": JSON no valido       La app no envio JSON(...). Revise el boton.
+  Funciona para usted pero no para otros        Falta "Usuarios de solo ejecucion" con SU
+                                                conexion (Parte 6.1).
+  "Acceso denegado" al descargar                Falta Lectura en Exportaciones (Parte 6.2).
+  Se abre Excel en linea en vez de descargar    El enlace no usa download.aspx (Parte 4 paso 8).
+  "Archivo no encontrado" al descargar          SitioURL mal escrita o con / al final.
+  No pasa nada al presionar                     El navegador bloqueo la descarga: permita
+                                                descargas/ventanas de apps.powerapps.com.
+  Columnas vacias en el Excel                   Los nombres del texto de columnas no son
+                                                identicos a los del registro (tildes,
+                                                mayusculas, espacios).
+  Excel solo con encabezados                    No habia datos con esos filtros.
+  Tarda mas de 1 minuto                         Muchas filas; filtre por bodega o por meses.
+
+
+################################################################################
+PARTE 11 - MANTENIMIENTO
+################################################################################
+
+  - Agregar o quitar columnas en un Excel: solo se cambia el boton en la app
+    (registro + texto de columnas). El flujo y el script no se tocan.
+  - Si cambia algo del DESENCADENADOR del flujo (entradas): en la app quite y
+    vuelva a agregar el flujo.
+  - Si cambia acciones internas (pasos 2 a 9): no hace falta tocar la app.
+  - Si el dueño del flujo deja la empresa: agregue un co-propietario desde
+    Detalles > Propietarios y vuelva a crear las conexiones con su cuenta;
+    luego revise "Usuarios de solo ejecucion".
+  - Respaldo: Mis flujos > (...) > Exportar > Paquete (.zip) de cada flujo.
+
+================================================================================
+FIN
+================================================================================
